@@ -191,6 +191,8 @@ body.leiste-zu .baum, body.leiste-zu .seiten { visibility: hidden; border: 0; }
   cursor: text;
 }
 .kl-page.kl-pen-mode { cursor: crosshair; }
+/* Eigene Stapelebene, damit Hintergründe (z-index -1) hinter Text und Tinte, aber auf dem Blatt liegen */
+.kl-page { isolation: isolate; }
 .kl-title { position: absolute; left: 48px; top: 24px; width: 600px; }
 .kl-title input {
   width: 100%;
@@ -206,6 +208,10 @@ body.leiste-zu .baum, body.leiste-zu .seiten { visibility: hidden; border: 0; }
 .kl-outline { min-height: 1.4em; outline: none; border-radius: 2px; }
 .kl-outline:focus-within, .kl-outline:hover { box-shadow: 0 0 0 1px var(--linie); }
 .kl-outline.kl-flow { margin: 120px 48px 0; max-width: 680px; }
+/* Hintergrund (Bild/PDF-Seite): fest hinten, nicht auswählbar; Klicks und Stift gehen durch */
+.kl-outline.kl-bg { z-index: -1; pointer-events: none; user-select: none; }
+.kl-outline.kl-bg, .kl-outline.kl-bg:hover { box-shadow: none; }
+.kl-bg img { pointer-events: none; }
 .kl-outline p { margin: 0; }
 .kl-outline h1, .kl-outline h2, .kl-outline h3 { margin: .3em 0; }
 .kl-outline img { max-width: 100%; height: auto; }

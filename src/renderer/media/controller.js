@@ -1,24 +1,39 @@
 // Medien-Steuerung auf der Seite: Einfügen, Drag & Drop, Zwischenablage, Auswahl/Griffe, Verschieben, Löschen, Lightbox
-import { processImageFile } from './image.js';
+import { processImageFile, rotateImageBytes } from './image.js';
 import {
+  PAGE_MARGIN_LEFT,
   PDF_MAX_PAGES,
   PDF_WARN_PAGES,
+  backgroundTogglePlan,
   classifyFile,
   extensionForMime,
+  isBackgroundDataId,
+  isMediaBoxDataId,
+  mediaBoxDataId,
   mimeFromFilename,
+  normalizeRotation,
+  rotatedDimensions,
   scaleDimensionsByCorner,
+  stackBlocks,
+  strokeRects,
 } from './logic.js';
-import { renderPdfPages } from './pdf.js';
+import { renderPdfPage, renderPdfPages } from './pdf.js';
 
 const uid = () => crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 const isAbs = (el) => /position\s*:\s*absolute/i.test(el?.getAttribute?.('style') || '');
 const isInkImg = (img) => img.classList.contains('kl-ink-replaced') || !!img.closest('[data-id^="kl-inkbox-"]');
+const PDF_BG_KEY = 'kladde.pdfAlsHintergrund';
+const PDF_PAGE_ALT = /\.pdf – Seite \d+$/i;
 
 export class MediaController {
-  constructor(view, { onStatus = () => {}, onConfirm = async () => true } = {}) {
+  constructor(view, { onStatus = () => {}, onConfirm = async () => true, onMenu = null } = {}) {
     this.view = view;
     this.onStatus = onStatus;
     this.onConfirm = onConfirm;
+    this.onMenu = onMenu;
+    // Frisch eingefügte PDF-Seiten: Original-PDF im Speicher, damit Drehen neu rendert statt Pixel zu drehen
+    this._pdfSources = new WeakMap();
+    this._busy = false;
     this.pendingBinaries = new Map();
     this.blobUrls = [];
     this.selectedImg = null;
@@ -96,6 +111,10 @@ export class MediaController {
   /** Markiert Bilder direkt nach einem PDF-Anhang als Ausdruck-Seiten. */
   markPrintoutImages(contentEl) {
     if (!contentEl) return;
+    // PDF-Seiten in eigenen Medienboxen (Alt-Text „<name>.pdf – Seite n“)
+    for (const img of contentEl.querySelectorAll('.kl-mediabox img[alt]')) {
+      if (PDF_PAGE_ALT.test(img.getAttribute('alt'))) img.setAttribute('data-kl-printout', '1');
+    }
     for (const obj of contentEl.querySelectorAll('object')) {
       const name = obj.getAttribute('data-attachment') || '';
       const type = obj.getAttribute('type') || '';
@@ -142,18 +161,95 @@ export class MediaController {
     };
   }
 
+  /** Standardposition (nicht frei abgelegt): linker Seitenrand, oben im sichtbaren Bereich. */
   _defaultFreePosition() {
-    let maxBottom = 120;
-    for (const el of this.view.contentEl?.children || []) {
-      if (el.offsetHeight) maxBottom = Math.max(maxBottom, el.offsetTop + el.offsetHeight);
-    }
     return {
-      left: 48,
-      top: Math.max(120, maxBottom + 24, Math.round(this.view.scroller.scrollTop + 60)),
+      left: PAGE_MARGIN_LEFT,
+      top: Math.max(120, Math.round((this.view.scroller?.scrollTop || 0) + 60)),
     };
   }
 
-  _insertNodes(nodes, target, defaultWidth = 600) {
+  /**
+   * Belegte Flächen der Seite (Seitenkoordinaten): Titel, Outlines/Container, Bilder, Medienboxen,
+   * Codeblöcke, Anhang-Chips, Stiftgruppen (kl-inkbox-Bilder) und Striche aus beiden Stift-Ebenen.
+   */
+  occupiedRects(exclude = []) {
+    const page = this.view.page;
+    const contentEl = this.view.contentEl;
+    if (!page || !contentEl) return [];
+    const pr = page.getBoundingClientRect();
+    const out = [];
+    const add = (el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) out.push({ left: r.left - pr.left, top: r.top - pr.top, width: r.width, height: r.height });
+    };
+    const title = page.querySelector(':scope > .kl-title');
+    if (title) add(title);
+    for (const el of contentEl.children) {
+      if (exclude.includes(el) || el.classList.contains('kl-inkdata')) continue;
+      if (el.style.display === 'none') continue;
+      add(el);
+      // Überstehende Inhalte (breite Bilder, Tabellen, Code-Leisten) zusätzlich erfassen
+      for (const inner of el.querySelectorAll('img, table, .kl-code-widget, .kl-attachment')) add(inner);
+    }
+    const strokes = [
+      ...(this.view.editInk?.getStrokes?.() || []),
+      ...(this.view.baseInk?.getStrokes?.() || []),
+    ];
+    out.push(...strokeRects(strokes));
+    return out;
+  }
+
+  /** Neue, absolut positionierte Medienbox anlegen (noch ohne endgültige Position). */
+  _createBox(nodes, { left, top, width, background = false }) {
+    const dataId = mediaBoxDataId(uid(), background);
+    const div = document.createElement('div');
+    div.className = 'kl-outline kl-mediabox kl-new';
+    if (background) div.classList.add('kl-bg');
+    div.setAttribute('data-id', dataId);
+    div.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${width}px`;
+    div.append(...nodes);
+    this.view.contentEl.append(div);
+    const entry = { el: div, dataId, left, top, width };
+    this.view.newMediaBoxes.push(entry);
+    return entry;
+  }
+
+  _setBoxPosition(entry, left, top) {
+    entry.left = left;
+    entry.top = top;
+    entry.el.style.left = `${left}px`;
+    entry.el.style.top = `${top}px`;
+  }
+
+  /**
+   * Mehrere neue Boxen frei ab der Wunschposition platzieren (Reihenfolge bleibt, keine Überlappung
+   * mit vorhandenen Inhalten). Erst einfügen, dann messen, dann setzen.
+   */
+  _placeFreeBoxes(specs, desired) {
+    const entries = specs.map((sp) => this._createBox(sp.nodes, { left: desired.left, top: desired.top, width: sp.width, background: sp.background }));
+    const els = entries.map((e) => e.el);
+    const occupied = this.occupiedRects(els);
+    const pr = this.view.page.getBoundingClientRect();
+    const sizes = entries.map((e) => {
+      const r = e.el.getBoundingClientRect();
+      let bottom = r.bottom;
+      let right = r.right;
+      for (const inner of e.el.querySelectorAll('img, .kl-attachment')) {
+        const ir = inner.getBoundingClientRect();
+        bottom = Math.max(bottom, ir.bottom);
+        right = Math.max(right, ir.right);
+      }
+      return { width: Math.max(1, right - pr.left - desired.left), height: Math.max(1, bottom - r.top) };
+    });
+    const positions = stackBlocks(sizes, desired, occupied);
+    entries.forEach((e, i) => this._setBoxPosition(e, positions[i].left, positions[i].top));
+    this.view._markDirty();
+    this.view._fitPage();
+    return entries;
+  }
+
+  _insertNodes(nodes, target, defaultWidth = 600, { background = false } = {}) {
     if (!nodes.length) return;
     if (target?.outline && target.outline.isConnected) {
       if (target.afterBlock && target.afterBlock.parentElement === target.outline) {
@@ -161,19 +257,21 @@ export class MediaController {
       } else {
         target.outline.append(...nodes);
       }
+      this.view._markDirty();
+      this.view._fitPage();
     } else {
       const pos = target && Number.isFinite(target.left) ? target : this._defaultFreePosition();
-      const dataId = `kl-mediabox-${uid()}`;
-      const div = document.createElement('div');
-      div.className = 'kl-outline kl-mediabox kl-new';
-      div.setAttribute('data-id', dataId);
-      div.style.cssText = `position:absolute;left:${pos.left}px;top:${pos.top}px;width:${defaultWidth}px`;
-      div.append(...nodes);
-      this.view.contentEl.append(div);
-      this.view.newMediaBoxes.push({ el: div, dataId, left: pos.left, top: pos.top, width: defaultWidth });
+      this._placeFreeBoxes([{ nodes, width: defaultWidth, background }], pos);
     }
-    this.view._markDirty();
-    this.view._fitPage();
+  }
+
+  /** Einstellung: frei eingefügte PDF-Seiten als Hintergrund (Standard: an). */
+  get pdfAsBackground() {
+    try { return globalThis.localStorage?.getItem(PDF_BG_KEY) !== '0'; } catch { return true; }
+  }
+
+  set pdfAsBackground(on) {
+    try { globalThis.localStorage?.setItem(PDF_BG_KEY, on ? '1' : '0'); } catch {}
   }
 
   _buildImageEl({ data, type, width, height, name }) {
@@ -212,19 +310,16 @@ export class MediaController {
   async insertFiles(files, target = null) {
     if (!this.view.page || this.view.readOnly || this.view.saving || !files?.length) return;
     const insertTarget = target || this.captureCaretTarget();
-    let offset = 0;
 
     for (const file of files) {
       const name = file.name || 'datei';
       const type = mimeFromFilename(name, file.type);
       const kind = classifyFile(name, type);
 
+      // Frei: jede Datei startet an der Wunschposition und weicht dem bereits Eingefügten aus
       const stepTarget = insertTarget?.outline
         ? insertTarget
-        : (() => {
-            const base = insertTarget && Number.isFinite(insertTarget.left) ? insertTarget : this._defaultFreePosition();
-            return { left: base.left + offset * 24, top: base.top + offset * 24 };
-          })();
+        : (insertTarget && Number.isFinite(insertTarget.left) ? { left: insertTarget.left, top: insertTarget.top } : this._defaultFreePosition());
 
       if (kind === 'image') {
         try {
@@ -240,18 +335,15 @@ export class MediaController {
           this._insertNodes([img], stepTarget, Math.max(120, processed.displayWidth));
           this.select(img);
           this.onStatus('');
-          offset++;
         } catch (e) {
           this.onStatus(`Bildfehler (${name}): ${e.message}`, { error: true, sticky: true });
         }
       } else if (kind === 'pdf') {
         await this._insertPdf(file, name, stepTarget);
-        offset++;
       } else {
         const bytes = file instanceof Blob ? new Uint8Array(await file.arrayBuffer()) : new Uint8Array(file.data);
         const nodes = this._buildAttachmentNodes({ name, type, data: bytes });
         this._insertNodes(nodes, stepTarget, 320);
-        offset++;
       }
     }
   }
@@ -283,9 +375,8 @@ export class MediaController {
         return;
       }
 
-      const nodes = [...this._buildAttachmentNodes({ name, type: 'application/pdf', data: bytes })];
-      let maxW = 600;
-      for (const p of result.pages) {
+      const attachment = this._buildAttachmentNodes({ name, type: 'application/pdf', data: bytes });
+      const pageImgs = result.pages.map((p) => {
         const img = this._buildImageEl({
           data: p.data,
           type: p.type,
@@ -294,10 +385,22 @@ export class MediaController {
           name: `${name} – Seite ${p.pageNumber}`,
         });
         img.setAttribute('data-kl-printout', '1');
-        nodes.push(img);
-        maxW = Math.max(maxW, p.displayWidth);
+        this._pdfSources.set(img, { bytes, pageNumber: p.pageNumber, rotation: 0 });
+        return { img, width: p.displayWidth };
+      });
+
+      if (target?.outline) {
+        // Im Textfluss: wie bisher Anhang + Seiten untereinander im Textblock
+        this._insertNodes([...attachment, ...pageImgs.map((p) => p.img)], target);
+      } else {
+        // Frei: Anhang und jede Seite in eigener Box (einzeln drehbar/als Hintergrund), untereinander ohne Überlappung
+        const background = this.pdfAsBackground;
+        const desired = target && Number.isFinite(target.left) ? target : this._defaultFreePosition();
+        this._placeFreeBoxes([
+          { nodes: attachment, width: 320 },
+          ...pageImgs.map((p) => ({ nodes: [p.img], width: p.width, background })),
+        ], desired);
       }
-      this._insertNodes(nodes, target, maxW);
       this.onStatus(`PDF mit ${result.renderedCount} Seite(n) eingefügt`);
     } catch (e) {
       this.onStatus(`PDF-Fehler (${name}): ${e.message}`, { error: true, sticky: true });
@@ -339,12 +442,13 @@ export class MediaController {
 
   // ---------- Auswahl, Skalieren, Verschieben, Löschen ----------
   _isSelectableImg(img) {
-    return !!(img && img.tagName === 'IMG' && this.view.contentEl?.contains(img) && !isInkImg(img));
+    return !!(img && img.tagName === 'IMG' && this.view.contentEl?.contains(img) && !isInkImg(img) && !img.closest('.kl-bg'));
   }
 
   _isMovableFreeImg(img) {
     const box = img?.parentElement;
     if (!box || box.tagName !== 'DIV' || box.parentElement !== this.view.contentEl || !isAbs(box)) return false;
+    if (isBackgroundDataId(box.dataset.id)) return false;
     return (box.dataset.id || '').startsWith('kl-mediabox-') || box.children.length === 1;
   }
 
@@ -369,7 +473,7 @@ export class MediaController {
       ov.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (this.selectedImg) this._openImageContextMenu(this.selectedImg);
+        if (this.selectedImg) this._showMenu(this.selectedImg, e.clientX, e.clientY);
       });
       this.view.page.append(ov);
       this.selOverlay = ov;
@@ -534,31 +638,274 @@ export class MediaController {
     // direkt verschieben (positionierte divs im body sind fest) → beim Verschieben altes img
     // löschen (replace '') und ein neues div + img an der Zielposition anlegen (append).
     try {
-      const bin = await this._readImageBytes(img);
-      const w = img.offsetWidth || Number(img.getAttribute('width')) || 300;
-      const h = img.offsetHeight || Number(img.getAttribute('height')) || 200;
-      const alt = img.getAttribute('alt') || 'Bild';
-      const wasPrintout = img.hasAttribute('data-kl-printout');
-
-      img.remove();
-      if (!box.querySelector('img, object') && !box.textContent.trim()) {
-        if (newBox) {
-          box.remove();
-          this.view.newMediaBoxes = this.view.newMediaBoxes.filter((b) => b !== newBox);
-        } else {
-          // Gespeicherter Container bleibt versteckt in this.view.containers, damit diffContainer replace '' sendet
-          box.style.display = 'none';
-        }
-      }
-
-      const fresh = this._buildImageEl({ data: bin.data, type: bin.type, width: w, height: h, name: alt });
-      if (wasPrintout) fresh.setAttribute('data-kl-printout', '1');
-      this._insertNodes([fresh], { left: newLeft, top: newTop }, w);
+      const fresh = await this._recreateImage(img, { left: newLeft, top: newTop, background: isBackgroundDataId(box.dataset.id) });
       this.select(fresh);
     } catch (e) {
       this.refreshSelection();
       this.onStatus(`Bild konnte nicht verschoben werden: ${e.message}`, { error: true, sticky: true });
     }
+  }
+
+  /** Bild aus seinem Container lösen; leere Hüllen aufräumen (gespeicherte Boxen bleiben versteckt für replace ''). */
+  _detachImage(img) {
+    let parent = img.parentElement;
+    img.remove();
+    const contentEl = this.view.contentEl;
+    // Leer gewordene Absätze innerhalb eines Textblocks entfernen
+    while (parent && parent !== contentEl && parent.parentElement !== contentEl
+      && !parent.querySelector('img, object, table') && !parent.textContent.trim()) {
+      const up = parent.parentElement;
+      parent.remove();
+      parent = up;
+    }
+    if (!parent || parent === contentEl) return;
+    const empty = !parent.querySelector('img, object, table') && !parent.textContent.trim();
+    if (!empty) return;
+    const newBox = this.view.newMediaBoxes.find((b) => b.el === parent);
+    const newOutline = this.view.newOutlines.find((o) => o.el === parent);
+    if (newBox) {
+      parent.remove();
+      this.view.newMediaBoxes = this.view.newMediaBoxes.filter((b) => b !== newBox);
+    } else if (newOutline) {
+      parent.remove();
+      this.view.newOutlines = this.view.newOutlines.filter((o) => o !== newOutline);
+    } else if (parent.classList.contains('kl-mediabox')) {
+      // Gespeicherter Container bleibt versteckt in this.view.containers, damit diffContainer replace '' sendet
+      parent.style.display = 'none';
+    }
+  }
+
+  /**
+   * Bild in einer neuen Box an fester Position neu anlegen (altes Bild wird entfernt):
+   * für Verschieben gespeicherter Boxen und für Hintergrund festlegen/lösen.
+   */
+  async _recreateImage(img, { left, top, background = false }) {
+    const bin = await this._readImageBytes(img);
+    const w = img.offsetWidth || Number(img.getAttribute('width')) || 300;
+    const h = img.offsetHeight || Number(img.getAttribute('height')) || 200;
+    const alt = img.getAttribute('alt') || 'Bild';
+    const wasPrintout = img.hasAttribute('data-kl-printout');
+    const pdfSource = this._pdfSources.get(img);
+
+    this._detachImage(img);
+    const fresh = this._buildImageEl({ data: bin.data, type: bin.type, width: w, height: h, name: alt });
+    if (wasPrintout) fresh.setAttribute('data-kl-printout', '1');
+    if (pdfSource) this._pdfSources.set(fresh, pdfSource);
+    this._createBox([fresh], { left: Math.round(left), top: Math.round(top), width: w, background });
+    this.view._markDirty();
+    this.view._fitPage();
+    return fresh;
+  }
+
+  // ---------- Hintergrund ----------
+  _imageInfo(img) {
+    const box = img?.parentElement;
+    const contentEl = this.view.contentEl;
+    const isBox = !!box && box.parentElement === contentEl && box.classList.contains('kl-mediabox');
+    const newBox = isBox ? this.view.newMediaBoxes.find((b) => b.el === box) : null;
+    return {
+      box,
+      isBox,
+      newBox,
+      dataId: isBox ? box.getAttribute('data-id') || '' : '',
+      background: isBox && box.classList.contains('kl-bg'),
+      inBody: box === contentEl,
+    };
+  }
+
+  /** Bild als Hintergrund festlegen (true) oder lösen (false). */
+  async setBackground(img, background) {
+    if (!img?.isConnected || this.view.readOnly || this.view.saving || this._busy) return false;
+    const info = this._imageInfo(img);
+    const plan = backgroundTogglePlan({
+      dataId: info.dataId,
+      isNewBox: !!info.newBox,
+      onlyChild: info.isBox && info.box.children.length === 1,
+      inBody: info.inBody,
+    }, background);
+    if (plan === 'none') return true;
+    if (plan === 'blocked') {
+      this.onStatus('Direkt auf der Seite platzierte OneNote-Bilder können über Graph nicht als Hintergrund festgelegt werden', { error: true });
+      return false;
+    }
+    this.deselect();
+    if (plan === 'retag') {
+      const dataId = mediaBoxDataId(info.newBox.dataId, background);
+      info.newBox.dataId = dataId;
+      info.box.setAttribute('data-id', dataId);
+      info.box.classList.toggle('kl-bg', !!background);
+    } else {
+      // Gespeicherte Box/Textblock: Position und data-id sind per Graph fest → Bild entfernen und an gleicher Stelle neu anlegen
+      this._busy = true;
+      try {
+        const pr = this.view.page.getBoundingClientRect();
+        const boxRect = (info.isBox ? info.box : img).getBoundingClientRect();
+        const ir = img.getBoundingClientRect();
+        const left = boxRect.left - pr.left;
+        let top = (info.isBox ? boxRect.top : ir.top) - pr.top;
+        const fresh = await this._recreateImage(img, { left, top, background });
+        // Bild genau an alter Stelle halten (Abstände innerhalb der Box ausgleichen)
+        const dy = Math.round(ir.top - fresh.getBoundingClientRect().top);
+        if (dy) {
+          const entry = this.view.newMediaBoxes.find((b) => b.el === fresh.parentElement);
+          top += dy;
+          if (entry) this._setBoxPosition(entry, entry.left, Math.max(0, Math.round(top)));
+        }
+        if (!background) this.select(fresh);
+      } catch (e) {
+        this.onStatus(`Hintergrund konnte nicht geändert werden: ${e.message}`, { error: true, sticky: true });
+        return false;
+      } finally {
+        this._busy = false;
+      }
+    }
+    this.view._markDirty();
+    this.view._fitPage();
+    this.onStatus(background ? 'Als Hintergrund festgelegt' : 'Hintergrund gelöst');
+    return true;
+  }
+
+  /** Hintergrundbild unter einem Seitenpunkt (Hintergründe sind für Zeiger durchlässig, daher eigener Treffertest). */
+  backgroundImageAt(clientX, clientY) {
+    const imgs = [...(this.view.contentEl?.querySelectorAll('.kl-bg img') || [])];
+    for (let i = imgs.length - 1; i >= 0; i--) {
+      const r = imgs[i].getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) return imgs[i];
+    }
+    return null;
+  }
+
+  // ---------- Drehen ----------
+  canRotate(img) {
+    return !!img?.isConnected && !this.view.readOnly && img.parentElement !== this.view.contentEl && !isInkImg(img);
+  }
+
+  /** Bild/PDF-Seite um deg (90 = rechts, -90 = links, 180) drehen; Bitmap wird neu erzeugt, Speichern per replace. */
+  async rotate(img, deg) {
+    if (!this.canRotate(img) || this.view.saving || this._busy) {
+      if (img?.parentElement === this.view.contentEl) {
+        this.onStatus('Direkt auf der Seite platzierte OneNote-Bilder können über Graph nicht gedreht werden', { error: true });
+      }
+      return false;
+    }
+    const delta = normalizeRotation(deg);
+    if (!delta) return true;
+    this._busy = true;
+    try {
+      const shownW = img.offsetWidth || Number(img.getAttribute('width')) || 300;
+      const shownH = img.offsetHeight || Number(img.getAttribute('height')) || 200;
+      const src = this._pdfSources.get(img);
+      let out;
+      if (src) {
+        // Frisch eingefügte PDF-Seite: mit pdf.js in neuer Drehung rendern (scharf)
+        const rotation = normalizeRotation(src.rotation + delta);
+        out = await renderPdfPage(src.bytes, src.pageNumber, { rotation });
+        this._pdfSources.set(img, { ...src, rotation });
+      } else {
+        // Sonst Bitmap drehen – aus Originaldaten (data-fullres-src bzw. ungespeicherte Bytes), nicht aus der Vorschau
+        out = await rotateImageBytes(await this._readImageBytes(img), delta);
+      }
+      const shown = rotatedDimensions(shownW, shownH, delta);
+      const part = `m${uid()}`;
+      const url = this._registerBinary(part, out.type, out.data);
+      // Verweise auf die alte Ressource entfernen, sonst stellt serializeBlock sie wieder her
+      for (const a of ['data-kl-orig-src', 'data-fullres-src', 'data-kl-orig-fullres-src', 'data-fullres-src-type', 'data-src-type', 'style']) img.removeAttribute(a);
+      img.setAttribute('data-kl-part', part);
+      img.setAttribute('src', url);
+      img.setAttribute('width', String(Math.round(shown.width)));
+      img.setAttribute('height', String(Math.round(shown.height)));
+      // Erst nach dem Dekodieren stimmt das Layout (sonst misst man noch das alte Seitenverhältnis)
+      await img.decode?.().catch(() => {});
+
+      const info = this._imageInfo(img);
+      if (info.newBox && info.box.children.length === 1) {
+        info.newBox.width = Math.round(shown.width);
+        info.box.style.width = `${Math.round(shown.width)}px`;
+        this._resolveNewBoxOverlaps(info.box);
+      }
+      this.refreshSelection();
+      this.view._markDirty();
+      this.view._fitPage();
+      return true;
+    } catch (e) {
+      this.onStatus(`Drehen fehlgeschlagen: ${e.message}`, { error: true, sticky: true });
+      return false;
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  /** Nach dem Vergrößern einer neuen Box: andere neue (noch verschiebbare) Boxen darunter wieder frei setzen. */
+  _resolveNewBoxOverlaps(changedEl) {
+    const others = this.view.newMediaBoxes
+      .filter((b) => b.el !== changedEl && b.el.isConnected && b.top >= (this.view.newMediaBoxes.find((x) => x.el === changedEl)?.top ?? 0))
+      .sort((a, b) => a.top - b.top);
+    if (!others.length) return;
+    const pr = this.view.page.getBoundingClientRect();
+    const rectOf = (el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left - pr.left, top: r.top - pr.top, width: r.width, height: r.height };
+    };
+    const changed = rectOf(changedEl);
+    const overlapsChanged = (b) => {
+      const r = rectOf(b.el);
+      return r.left < changed.left + changed.width && r.left + r.width > changed.left
+        && r.top < changed.top + changed.height && r.top + r.height > changed.top;
+    };
+    if (!others.some(overlapsChanged)) return;
+    // Alle nachfolgenden neuen Boxen in ihrer Reihenfolge neu stapeln
+    const els = others.map((b) => b.el);
+    const occupied = this.occupiedRects(els);
+    const sizes = others.map((b) => { const r = rectOf(b.el); return { width: r.width, height: r.height }; });
+    others.forEach((b, i) => {
+      const pos = stackBlocks([sizes[i]], { left: b.left, top: b.top }, occupied)[0];
+      this._setBoxPosition(b, pos.left, pos.top);
+      occupied.push({ left: pos.left, top: pos.top, ...sizes[i] });
+    });
+  }
+
+  // ---------- Kontextmenü ----------
+  _menuItems(img, { background = false } = {}) {
+    const ro = this.view.readOnly;
+    const canRot = this.canRotate(img);
+    const inBody = img.parentElement === this.view.contentEl;
+    const items = [
+      { label: 'In Originalgröße anzeigen', click: () => this.openLightbox(img) },
+      { label: 'Bild speichern unter …', click: () => this.saveImage(img) },
+    ];
+    if (!ro) {
+      items.push(
+        { separator: true },
+        { label: 'Um 90° nach rechts drehen (Strg+R)', action: 'rot-right', disabled: !canRot, click: () => this.rotate(img, 90) },
+        { label: 'Um 90° nach links drehen (Strg+Umschalt+R)', action: 'rot-left', disabled: !canRot, click: () => this.rotate(img, -90) },
+        { label: 'Um 180° drehen', action: 'rot-180', disabled: !canRot, click: () => this.rotate(img, 180) },
+        { separator: true },
+        background
+          ? { label: 'Hintergrund lösen', action: 'bg-unset', click: () => this.setBackground(img, false) }
+          : { label: 'Als Hintergrund festlegen', action: 'bg-set', disabled: inBody, click: () => this.setBackground(img, true) },
+        {
+          label: `${this.pdfAsBackground ? '✓ ' : ''}PDFs als Hintergrund einfügen`,
+          action: 'pdf-bg-toggle',
+          click: () => {
+            this.pdfAsBackground = !this.pdfAsBackground;
+            this.onStatus(this.pdfAsBackground ? 'Neue PDF-Seiten werden als Hintergrund eingefügt' : 'Neue PDF-Seiten werden als normale Bilder eingefügt');
+          },
+        },
+      );
+    }
+    return items;
+  }
+
+  async _showMenu(img, x, y, opts = {}) {
+    const items = this._menuItems(img, opts);
+    if (this.onMenu) {
+      this.onMenu(x, y, items);
+      return;
+    }
+    // Ohne Oberflächenmenü: natives Menü aus dem Hauptprozess (nur Anzeigen/Speichern)
+    const choice = await window.kladde?.media?.showImageMenu?.();
+    if (choice === 'lightbox') this.openLightbox(img);
+    else if (choice === 'save') await this.saveImage(img);
   }
 
   _handleKeyDown(e) {
@@ -567,6 +914,11 @@ export class MediaController {
     if (e.key === 'Escape') {
       e.preventDefault();
       this.deselect();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'r') {
+      e.preventDefault();
+      this.rotate(this.selectedImg, e.shiftKey ? -90 : 90);
       return;
     }
     if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -617,11 +969,22 @@ export class MediaController {
 
   _onContextMenu(e) {
     const img = e.target.closest?.('img');
-    if (!this._isSelectableImg(img)) return;
+    if (this._isSelectableImg(img)) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.select(img);
+      this._showMenu(img, e.clientX, e.clientY);
+      return;
+    }
+    // Hintergrund (zeigerdurchlässig): nur auf freier Fläche bzw. Stift-Ebene, nicht über Text (dort Textmenü)
+    const t = e.target;
+    const free = t === this.view.page || t === this.view.contentEl || t?.tagName === 'CANVAS' || t?.closest?.('.kl-bg');
+    if (!free) return;
+    const bg = this.backgroundImageAt(e.clientX, e.clientY);
+    if (!bg) return;
     e.preventDefault();
     e.stopPropagation();
-    this.select(img);
-    this._openImageContextMenu(img);
+    this._showMenu(bg, e.clientX, e.clientY, { background: true });
   }
 
   async _readImageBytes(img) {
@@ -636,12 +999,6 @@ export class MediaController {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const type = (res.headers.get('content-type') || 'image/png').split(';')[0].trim();
     return { data: new Uint8Array(await res.arrayBuffer()), type };
-  }
-
-  async _openImageContextMenu(img) {
-    const choice = await window.kladde?.media?.showImageMenu?.();
-    if (choice === 'lightbox') this.openLightbox(img);
-    else if (choice === 'save') await this.saveImage(img);
   }
 
   async saveImage(img) {

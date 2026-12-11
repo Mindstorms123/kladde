@@ -38,6 +38,9 @@ Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt 
 | ✅ | Volltextsuche über alle Seiten (`Strg+F` / `Strg+K`, online + lokaler Index für zwischengespeicherte Seiten) |
 | ✅ | Bilder einfügen (Werkzeugleiste, Zwischenablage, Drag & Drop), skalieren, verschieben, löschen, Vollbild-Lightbox & „Bild speichern unter …“ |
 | ✅ | PDFs als Seiten-Ausdruck (via pdf.js) + Anhang sowie beliebige Dateien als Anhang einfügen |
+| ✅ | Freie Platzierung: frei abgelegte Bilder/PDF-Seiten weichen Text, Bildern, Codeblöcken und Zeichnungen aus (unter das unterste überlappende Objekt, PDF-Seiten untereinander) |
+| ✅ | Bild/PDF-Seite „Als Hintergrund festlegen“ / „Hintergrund lösen“ (Rechtsklick): liegt in Kladde fest hinter Text und Tinte, nicht auswählbar; frei eingefügte PDFs standardmäßig als Hintergrund (umschaltbar im Rechtsklick-Menü). In OneNote ein normales Bild an gleicher Stelle (Kennzeichen `data-id="kl-bg-…"`) |
+| ✅ | Bilder und PDF-Seiten drehen (Rechtsklick: 90° rechts/links, 180°; `Strg+R` / `Strg+Umschalt+R`) – frisch eingefügte PDF-Seiten werden neu gerendert, sonst wird das Originalbild gedreht |
 | ✅ | Stift: Druck, Farben, Textmarker, Radierer/Radier-Ende, Rückgängig; Finger scrollt |
 | ✅ | Handschrift aus OneNote wird angezeigt (InkML), sofern Graph sie liefert |
 | ⚠️ | Neue Handschrift wird als **Bild** in OneNote gespeichert – Graph kann keine echte Tinte schreiben. In Kladde bleibt sie als Vektor bearbeitbar (lokal gespeichert). |

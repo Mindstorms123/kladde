@@ -5,6 +5,7 @@ import {
   hasTransparentPixels,
   initialDisplayDimensions,
   mimeFromFilename,
+  rotationTransform,
 } from './logic.js';
 
 export function canvasToBytes(canvas, type = 'image/png', quality = 0.88) {
@@ -90,6 +91,31 @@ export async function processImageFile(input, { maxWidth = MAX_IMAGE_WIDTH } = {
       displayWidth: display.width,
       displayHeight: display.height,
     };
+  } finally {
+    decoded.close();
+  }
+}
+
+/**
+ * Dreht Bilddaten um 90/180/270° im Uhrzeigersinn (Canvas, Breite/Höhe werden bei 90°/270° vertauscht).
+ * JPEG bleibt JPEG, alles andere wird PNG. Breite höchstens maxWidth (wie beim Einfügen).
+ */
+export async function rotateImageBytes({ data, type }, deg, { maxWidth = MAX_IMAGE_WIDTH } = {}) {
+  const decoded = await decodeImage(new Blob([data], { type: type || 'image/png' }));
+  try {
+    const t = rotationTransform(decoded.width, decoded.height, deg);
+    const fit = fitImageDimensions(t.width, t.height, maxWidth);
+    const k = fit.width / t.width;
+    const canvas = document.createElement('canvas');
+    canvas.width = fit.width;
+    canvas.height = fit.height;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(k, k);
+    ctx.translate(t.tx, t.ty);
+    ctx.rotate(t.angle);
+    decoded.draw(ctx, decoded.width, decoded.height);
+    const outType = type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+    return { data: await canvasToBytes(canvas, outType, 0.9), type: outType, width: fit.width, height: fit.height };
   } finally {
     decoded.close();
   }

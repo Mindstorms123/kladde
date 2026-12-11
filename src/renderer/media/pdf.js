@@ -6,10 +6,75 @@ import {
   PDF_MAX_PAGES,
   checkPdfPageCount,
   initialDisplayDimensions,
+  normalizeRotation,
   pdfRenderScale,
 } from './logic.js';
 
 let pdfjsPromise = null;
+
+async function openPdf(pdfBytes) {
+  const { lib, base } = await getPdfJs();
+  return lib.getDocument({
+    data: new Uint8Array(pdfBytes),
+    standardFontDataUrl: `${base}standard_fonts/`,
+    cMapUrl: `${base}cmaps/`,
+    cMapPacked: true,
+    useWasm: false,
+    disableWorkerRendering: true,
+  });
+}
+
+/** Eine Seite als Bild rendern; rotation (0/90/180/270) kommt zur Seitendrehung des PDFs hinzu. */
+async function renderPage(pdf, pageNumber, { dpi = PDF_DPI, maxWidth = MAX_IMAGE_WIDTH, rotation = 0 } = {}) {
+  const page = await pdf.getPage(pageNumber);
+  try {
+    const rot = (page.rotate + normalizeRotation(rotation)) % 360;
+    const vp1 = page.getViewport({ scale: 1, rotation: rot });
+    const scale = pdfRenderScale(vp1.width, dpi, maxWidth);
+    const viewport = page.getViewport({ scale, rotation: rot });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await page.render({ canvasContext: ctx, viewport }).promise;
+
+    // Textseiten bleiben als PNG gestochen scharf; sehr große Scan-Seiten auf JPEG komprimieren
+    let type = 'image/png';
+    let data = await canvasToBytes(canvas, type);
+    if (data.byteLength > 450 * 1024) {
+      type = 'image/jpeg';
+      data = await canvasToBytes(canvas, type, 0.86);
+    }
+
+    const display = initialDisplayDimensions(canvas.width, canvas.height);
+    return {
+      pageNumber,
+      data,
+      type,
+      width: canvas.width,
+      height: canvas.height,
+      displayWidth: display.width,
+      displayHeight: display.height,
+    };
+  } finally {
+    page.cleanup();
+  }
+}
+
+/** Eine einzelne Seite (z. B. nach dem Drehen eines frisch eingefügten PDFs) neu rendern. */
+export async function renderPdfPage(pdfBytes, pageNumber, opts = {}) {
+  const loadingTask = await openPdf(pdfBytes);
+  try {
+    const pdf = await loadingTask.promise;
+    return await renderPage(pdf, pageNumber, opts);
+  } finally {
+    await loadingTask.destroy();
+  }
+}
 
 async function getPdfJs() {
   if (!pdfjsPromise) {
@@ -33,16 +98,7 @@ export async function renderPdfPages(pdfBytes, {
   onPageCount = async () => true,
   onProgress = () => {},
 } = {}) {
-  const { lib, base } = await getPdfJs();
-  const loadingTask = lib.getDocument({
-    data: new Uint8Array(pdfBytes),
-    standardFontDataUrl: `${base}standard_fonts/`,
-    cMapUrl: `${base}cmaps/`,
-    cMapPacked: true,
-    useWasm: false,
-    disableWorkerRendering: true,
-  });
-
+  const loadingTask = await openPdf(pdfBytes);
   const pdf = await loadingTask.promise;
   try {
     const countInfo = checkPdfPageCount(pdf.numPages, undefined, maxPages);
@@ -54,42 +110,7 @@ export async function renderPdfPages(pdfBytes, {
 
     for (let i = 1; i <= totalToRender; i++) {
       onProgress(i, totalToRender);
-      const page = await pdf.getPage(i);
-      try {
-        const vp1 = page.getViewport({ scale: 1 });
-        const scale = pdfRenderScale(vp1.width, dpi, maxWidth);
-        const viewport = page.getViewport({ scale });
-
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
-        const ctx = canvas.getContext('2d', { alpha: false });
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        await page.render({ canvasContext: ctx, viewport }).promise;
-
-        // Textseiten bleiben als PNG gestochen scharf; sehr große Scan-Seiten auf JPEG komprimieren
-        let type = 'image/png';
-        let data = await canvasToBytes(canvas, type);
-        if (data.byteLength > 450 * 1024) {
-          type = 'image/jpeg';
-          data = await canvasToBytes(canvas, type, 0.86);
-        }
-
-        const display = initialDisplayDimensions(canvas.width, canvas.height);
-        pages.push({
-          pageNumber: i,
-          data,
-          type,
-          width: canvas.width,
-          height: canvas.height,
-          displayWidth: display.width,
-          displayHeight: display.height,
-        });
-      } finally {
-        page.cleanup();
-      }
+      pages.push(await renderPage(pdf, i, { dpi, maxWidth }));
     }
 
     return { totalPages: pdf.numPages, renderedCount: pages.length, pages };

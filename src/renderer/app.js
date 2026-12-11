@@ -60,6 +60,7 @@ const view = new PageView($('#blatt'), {
     { label: 'Öffnen', click: () => openAttachment(resId, name) },
     { label: 'Speichern unter …', click: () => saveAttachmentAs(resId, name) },
   ]),
+  onMenu: (x, y, items) => openContextMenu(x, y, items),
   onStatus: (text, opts) => status(text, opts),
   onConfirm: (text, ja) => frage(text, ja),
 });
