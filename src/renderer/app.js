@@ -1,4 +1,6 @@
 // Kladde – Oberfläche
+import { loadRemoteInk } from './ink-sync/load.js';
+import { mergeInkSources } from './ink-sync/commands.js';
 import { PageView, buildConflictCopyPayload } from './page-view.js';
 import { diffHtmlDocuments } from './patch.js';
 
@@ -352,8 +354,19 @@ async function openPage(p, { keepScroll = false, quiet = false } = {}) {
   renderPages();
   if (!quiet) status('Lade Seite …', { sticky: true });
   try {
-    const [r, ink] = await Promise.all([k.onenote.page(p.id), k.ink.load(p.id).catch(() => ({ groups: {} }))]);
+    const [r, localInk] = await Promise.all([k.onenote.page(p.id), k.ink.load(p.id).catch(() => ({ groups: {} }))]);
     if (token !== openToken) return;
+    // Strichdaten aus dem Seitenanhang kladde-ink.json (z. B. von einem anderen Gerät) haben Vorrang vor dem
+    // lokalen Zwischenspeicher – außer bei offline vorgemerkten Änderungen
+    let ink = localInk;
+    if (!r.queued) {
+      const remote = await loadRemoteInk(r.baseHtml || r.data?.html || '');
+      if (token !== openToken) return;
+      if (remote) {
+        ink = mergeInkSources({ remoteInk: remote, localInk, pageHtml: r.data?.html || '' });
+        k.ink.save(p.id, ink).catch(() => {});
+      }
+    }
     if (r.offline) state.offline = true;
     view.show(p, r.data, ink, {
       readOnly: false,

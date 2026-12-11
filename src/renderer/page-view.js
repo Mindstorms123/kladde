@@ -3,6 +3,8 @@ import { InkLayer } from './ink/ink-layer.js';
 import { parseInkML } from './ink/inkml.js';
 import { renderStrokesToPNG } from './ink/render.js';
 import { planInkSave } from './ink/groups.js';
+import { encodeInkPayload } from './ink-sync/codec.js';
+import { findInkAttachment, buildInkAttachmentCommands, INK_BOX_DATA_ID, INK_DATA_ID, INK_ATTACHMENT_NAME } from './ink-sync/commands.js';
 import {
   diffContainer, titleCommand, newOutlineCommand, newMediaBoxCommand, newInkCommand, replaceInkCommand, deleteInkCommand,
   blocksOfContainer, escapeText,
@@ -58,6 +60,8 @@ function sanitize(root) {
         if (origData) child.setAttribute('data-kl-orig-data', origData);
         child.removeAttribute('data');
         child.setAttribute('data-kl-hidden', '');
+        // Kladde-Strichdaten (kladde-ink.json) bleiben unsichtbar
+        if (child.getAttribute('data-id') === INK_DATA_ID || name === INK_ATTACHMENT_NAME) { walk(child); continue; }
 
         const chip = document.createElement('span');
         chip.className = 'kl-attachment';
@@ -109,7 +113,7 @@ function cleanExportNode(el) {
   const c = exportDoc.importNode(el, true);
   const walk = (n) => {
     if (n.nodeType !== 1) return;
-    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox']) n.classList.remove(cls);
+    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox', 'kl-inkdata']) n.classList.remove(cls);
     if (!n.getAttribute('class')) n.removeAttribute('class');
     n.removeAttribute('contenteditable');
     n.removeAttribute('data-kl-hidden');
@@ -185,6 +189,8 @@ export class PageView {
     this.readOnly = readOnly;
     this.baseHtml = baseHtml ?? (content.html || '');
     this.baseModified = modified || meta?.modified || '';
+    this._inkAttachment = findInkAttachment(this.baseHtml);
+    this._inkAttachmentNext = null;
 
     const doc = new DOMParser().parseFromString(content.html || '', 'text/html');
     const baseDoc = baseHtml ? new DOMParser().parseFromString(baseHtml, 'text/html') : doc;
@@ -238,6 +244,7 @@ export class PageView {
       if (el.tagName === 'DIV') {
         const dataId = el.getAttribute('data-id') || '';
         if (dataId.startsWith('kl-inkbox-')) continue; // Zeichnungen
+        if (dataId === INK_BOX_DATA_ID) { el.classList.add('kl-inkdata'); continue; } // Strichdaten-Anhang
         if (dataId.startsWith('kl-text-')) {
           el.classList.add('kl-outline', 'kl-new');
           if (!readOnly) el.setAttribute('contenteditable', 'true');
@@ -547,6 +554,7 @@ export class PageView {
         }
       }
       Object.assign(groupsAfter, plan.groupsAfter);
+      if (inkCommands.length) await this._inkAttachmentCommands(groupsAfter, inkCommands, binaries);
     } else {
       Object.assign(groupsAfter, this.localInk.groups);
     }
@@ -566,6 +574,25 @@ export class PageView {
     };
   }
 
+  /** Strichdaten zusätzlich als Seitenanhang kladde-ink.json mitschicken (andere Kladde-Geräte lesen ihn). */
+  async _inkAttachmentCommands(groupsAfter, inkCommands, binaries) {
+    const hasGroups = Object.values(groupsAfter).some((g) => g.strokes?.length);
+    const partName = `kladdeink${uid().slice(0, 8)}`;
+    let top = 120;
+    for (const el of this.contentEl?.children || []) top = Math.max(top, el.offsetTop + el.offsetHeight);
+    for (const g of Object.values(groupsAfter)) top = Math.max(top, (g.top || 0) + (g.height || 0));
+    const cmds = buildInkAttachmentCommands({ existing: this._inkAttachment, hasGroups, partName, left: 48, top: top + 40 });
+    if (!cmds.length) return;
+    inkCommands.push(...cmds);
+    if (hasGroups) {
+      const { bytes } = encodeInkPayload({ groups: groupsAfter }, { updatedAt: Date.now() });
+      binaries.push({ name: partName, type: 'application/json', data: bytes });
+    }
+    this._inkAttachmentNext = hasGroups
+      ? { found: true, hasBox: true, id: null, dataId: INK_DATA_ID }
+      : { found: false, hasBox: true, id: null, dataId: null };
+  }
+
   _inkDirty() {
     return !!this.editInk && (this.editInk.isDirty() || this._inkPending);
   }
@@ -573,6 +600,7 @@ export class PageView {
   /** Nach reinem Stift-Speichern: kein Neuladen, nur Gruppen übernehmen (währenddessen Gezeichnetes bleibt erhalten). */
   applyInkSaved(inkAfter, savedIds) {
     this.localInk = inkAfter;
+    if (this._inkAttachmentNext) { this._inkAttachment = this._inkAttachmentNext; this._inkAttachmentNext = null; }
     this._hasOfflineInk = false;
     const groupOf = new Map();
     for (const [gid, g] of Object.entries(inkAfter.groups)) for (const s of g.strokes) groupOf.set(s.id, gid);
@@ -675,7 +703,7 @@ export async function buildConflictCopyPayload(currentHtml, inkAfter, copyTitle)
   titleEl.textContent = copyTitle;
 
   for (const el of [...doc.body.querySelectorAll('[id]')]) el.removeAttribute('id');
-  for (const box of [...doc.body.querySelectorAll('div[data-id^="kl-inkbox-"]')]) box.remove();
+  for (const box of [...doc.body.querySelectorAll(`div[data-id^="kl-inkbox-"], div[data-id="${INK_BOX_DATA_ID}"]`)]) box.remove();
 
   const binaries = [];
   for (const [gid, g] of Object.entries(inkAfter?.groups || {})) {
@@ -693,6 +721,23 @@ export async function buildConflictCopyPayload(currentHtml, inkAfter, copyTitle)
     img.setAttribute('alt', 'Handschrift (Kladde)');
     div.append(img);
     doc.body.append(div);
+  }
+  const groups = Object.fromEntries(Object.entries(inkAfter?.groups || {}).filter(([, g]) => g.strokes?.length));
+  if (Object.keys(groups).length) {
+    const { bytes } = encodeInkPayload({ groups }, { updatedAt: Date.now() });
+    binaries.push({ name: 'kladdeink', type: 'application/json', data: bytes });
+    const box = doc.createElement('div');
+    box.setAttribute('data-id', INK_BOX_DATA_ID);
+    let top = 120;
+    for (const g of Object.values(groups)) top = Math.max(top, (g.top || 0) + (g.height || 0));
+    box.setAttribute('style', `position:absolute;left:48px;top:${Math.round(top + 40)}px;width:240px`);
+    const obj = doc.createElement('object');
+    obj.setAttribute('data-id', INK_DATA_ID);
+    obj.setAttribute('data-attachment', INK_ATTACHMENT_NAME);
+    obj.setAttribute('data', 'name:kladdeink');
+    obj.setAttribute('type', 'application/json');
+    box.append(obj);
+    doc.body.append(box);
   }
   return { copyHtml: `<!DOCTYPE html>${doc.documentElement.outerHTML}`, binaries };
 }
