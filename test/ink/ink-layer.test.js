@@ -770,5 +770,109 @@ test('InkLayer: freehand shape recognition, undo restores freehand, two-stroke a
   assert.equal(layer.getStrokes().length, 2);
   assert.equal(layer.getStrokes()[1].shape?.type, 'arrow');
 
+  // Single undo brings back BOTH the line and the V-tip; redo restores the arrow
+  assert.equal(layer.undo(), true);
+  assert.equal(layer.getStrokes().length, 3);
+  assert.equal(layer.getStrokes()[1].shape, undefined);
+  assert.equal(layer.getStrokes()[2].shape, undefined);
+  assert.equal(layer.redo(), true);
+  assert.equal(layer.getStrokes().length, 2);
+  assert.equal(layer.getStrokes()[1].shape?.type, 'arrow');
+
+  layer.destroy();
+});
+
+test('InkLayer: arrows on older lines (no time window), 3-stroke arrows, double arrows, undo, and handwriting negatives', () => {
+  const { host, scroller } = createMockDom();
+  const layer = new InkLayer(host, { scroller, recognizeShapes: true });
+  const preview = host.children.filter((c) => c.tagName === 'CANVAS')[1];
+
+  const drawPts = (id, pts) => {
+    preview.dispatch('pointerdown', {
+      pointerId: id,
+      pointerType: 'pen',
+      button: 0,
+      buttons: 1,
+      clientX: pts[0].x,
+      clientY: pts[0].y,
+      pressure: 0.05,
+    });
+    for (let i = 1; i < pts.length - 1; i++) {
+      preview.dispatch('pointermove', {
+        pointerId: id,
+        pointerType: 'pen',
+        buttons: 1,
+        clientX: pts[i].x,
+        clientY: pts[i].y,
+        pressure: 0.05,
+      });
+    }
+    const last = pts[pts.length - 1];
+    preview.dispatch('pointerup', {
+      pointerId: id,
+      pointerType: 'pen',
+      button: 0,
+      buttons: 0,
+      clientX: last.x,
+      clientY: last.y,
+      pressure: 0.05,
+    });
+  };
+
+  // Pre-existing recognized line from earlier (no time window constraint)
+  layer.setStrokes([
+    {
+      id: 'old-line',
+      kind: 'pen',
+      color: '#000000',
+      width: 2.5,
+      opacity: 1,
+      points: [
+        { x: 100, y: 200, p: 0.5, t: 0 },
+        { x: 260, y: 200, p: 0.5, t: 0 },
+      ],
+      shape: { type: 'line', start: { x: 100, y: 200 }, end: { x: 260, y: 200 } },
+    },
+  ]);
+
+  // Draw 3-stroke tip ("\" and "/") at right end of old-line (each barb > 24 px, so standalone = 'line')
+  drawPts(1, [{ x: 238, y: 180 }, { x: 249, y: 190 }, { x: 260, y: 200 }]);
+  assert.equal(layer.getStrokes().length, 2);
+  drawPts(2, [{ x: 238, y: 220 }, { x: 249, y: 210 }, { x: 260, y: 200 }]);
+  assert.equal(layer.getStrokes().length, 1);
+  assert.equal(layer.getStrokes()[0].shape?.type, 'arrow');
+
+  // Single undo restores all 3 previous strokes (old-line + barb1 + barb2)
+  assert.equal(layer.undo(), true);
+  assert.equal(layer.getStrokes().length, 3);
+  assert.equal(layer.getStrokes()[0].shape?.type, 'line');
+  assert.equal(layer.redo(), true);
+  assert.equal(layer.getStrokes().length, 1);
+  assert.equal(layer.getStrokes()[0].shape?.type, 'arrow');
+
+  // Add second V-tip at the left end -> becomes double-arrow
+  drawPts(3, [{ x: 118, y: 185 }, { x: 100, y: 200 }, { x: 118, y: 215 }]);
+  assert.equal(layer.getStrokes().length, 1);
+  assert.equal(layer.getStrokes()[0].shape?.type, 'double-arrow');
+
+  // Single undo brings back the single arrow + V-tip
+  assert.equal(layer.undo(), true);
+  assert.equal(layer.getStrokes().length, 2);
+  assert.equal(layer.getStrokes()[0].shape?.type, 'arrow');
+  assert.equal(layer.redo(), true);
+  assert.equal(layer.getStrokes().length, 1);
+  assert.equal(layer.getStrokes()[0].shape?.type, 'double-arrow');
+
+  // Checkmark ✓ and 'v' above a separate underline must NOT become arrows
+  drawPts(4, [{ x: 400, y: 200 }, { x: 480, y: 200 }, { x: 560, y: 200 }]);
+  assert.equal(layer.getStrokes().length, 2);
+  assert.equal(layer.getStrokes()[1].shape?.type, 'line');
+  drawPts(5, [{ x: 530, y: 180 }, { x: 542, y: 194 }, { x: 570, y: 162 }]);
+  drawPts(6, [{ x: 420, y: 170 }, { x: 432, y: 192 }, { x: 444, y: 170 }]);
+  assert.equal(layer.getStrokes().length, 4);
+  assert.equal(layer.getStrokes()[1].shape?.type, 'line');
+  assert.equal(layer.getStrokes()[2].shape, undefined);
+  assert.equal(layer.getStrokes()[3].shape, undefined);
+
   layer.destroy();
 });

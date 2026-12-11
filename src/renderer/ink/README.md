@@ -39,8 +39,8 @@ Reines ES-Modul-Paket für Freihand-Stifteingabe, InkML-Import und PNG-Gruppenex
 - `planInkSave(localGroups, strokes, generateId)` — Entscheidungslogik zum Speichern von Gruppen (bei Herauswandern nach links/oben altes Bild löschen und neu gruppieren, sonst per `replace` aktualisieren).
 
 ### `shapes.js` (ohne DOM-Zugriff auf Modulebene, direkt in Node importierbar)
-- `recognizeShape(rawPoints)` — erkennt aus Freihandpunkten Linie, Pfeil, Kreis/Ellipse, Dreieck, Rechteck/Quadrat (auch gedreht), Raute und konvexe Vielecke (5–8 Ecken) mit leichtem Einrasten; schließt kurze Striche (< 24 px) und Handschrift/Ziffern konservativ aus.
-- `recognizeTwoStrokeArrow(lineStroke, tipRawPoints)` — optionales Zusammenfassen von Linie + direkt folgender V-Spitze zu einem Pfeil.
+- `recognizeShape(rawPoints)` — erkennt aus Freihandpunkten Linie, Pfeil, Kreis/Ellipse, Dreieck, Rechteck/Quadrat (auch gedreht), Raute und konvexe Vielecke (5–8 Ecken) mit leichtem Einrasten; unterscheidet runde Striche über Ellipsen-vs.-Vieleck-Fit, Sehnen-Durchbiegung und Eckenkonzentration (kein ungewolltes 7-/8-Eck bei Kreisen), toleriert leichten Überstand/Lücke am Kreisende und schließt kurze Striche (< 24 px) sowie Handschrift/Ziffern konservativ aus.
+- `recognizeTwoStrokeArrow(lineStroke, tipRawPoints)` / `recognizeThreeStrokeArrow(lineStroke, barb1RawPoints, barb2RawPoints)` — fasst eine vorhandene (auch ältere oder bereits erkannte) Linie bzw. einen Pfeil mit einer neuen V-Spitze oder zwei Einzelstrich-Haken (`\` und `/`) am Linienende zu einem Pfeil oder Doppelpfeil zusammen (ein Undo-Schritt stellt die vorherigen Striche wieder her).
 - `buildShapeStrokes(shapeType, startPt, currPt, { color, width, shift })` / `SHAPE_DEFINITIONS` — erzeugt dicht abgetastete Normalstriche (konstanter Druck) für das Formen-Menü (`line`, `arrow`, `double-arrow`, `rectangle`, `ellipse`, `triangle`, `right-triangle`, `diamond`, `pentagon`, `hexagon`, `axes`, `grid`), inkl. 1:1-/15°-Umschalt-Einrasten.
 
 ### `snap.js` (ohne DOM-Zugriff auf Modulebene, direkt in Node importierbar)
