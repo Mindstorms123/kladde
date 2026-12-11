@@ -81,22 +81,23 @@ let nextId = 1000;
 const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function withIds(content) {
   // OneNote vergibt neuen Elementen generierte IDs
-  return content.replace(/<(p|h[1-6]|li|ul|ol|table|div|img)\b(?![^>]*\sid=)/g, (m, tag) => `<${tag} id="${tag}:{demo}{${nextId++}}"`);
+  return content.replace(/<(p|h[1-6]|li|ul|ol|table|div|img|object)\b(?![^>]*\sid=)/g, (m, tag) => `<${tag} id="${tag}:{demo}{${nextId++}}"`);
 }
 function findElement(doc, target) {
   let re;
   if (target.startsWith('#')) {
     const dataId = reEsc(target.slice(1));
-    re = new RegExp(`<img[^>]*data-id="${dataId}"[^>]*/?>|<(\\w+)[^>]*data-id="${dataId}"[^>]*>[\\s\\S]*?</\\1>`);
+    re = new RegExp(`<(?:img[^>]*data-id="${dataId}"[^>]*>|object[^>]*data-id="${dataId}"[^>]*/>)|<(\\w+)[^>]*data-id="${dataId}"[^>]*>[\\s\\S]*?</\\1>`);
   } else {
-    re = new RegExp(`<img[^>]*\\sid="${reEsc(target)}"[^>]*/?>|<(\\w+)[^>]*\\sid="${reEsc(target)}"[^>]*>[\\s\\S]*?</\\1>`);
+    const id = reEsc(target);
+    re = new RegExp(`<(?:img[^>]*\\sid="${id}"[^>]*>|object[^>]*\\sid="${id}"[^>]*/>)|<(\\w+)[^>]*\\sid="${id}"[^>]*>[\\s\\S]*?</\\1>`);
   }
   const m = re.exec(doc);
   return m ? { start: m.index, end: m.index + m[0].length, text: m[0] } : null;
 }
 function replaceBinaries(str, binaries) {
   const data = new Map((binaries || []).map((b) => [b.name, `data:${b.type};base64,${Buffer.from(b.data).toString('base64')}`]));
-  return String(str || '').replace(/src="name:([A-Za-z0-9_-]+)"/g, (m, n) => (data.has(n) ? `src="${data.get(n)}"` : m));
+  return String(str || '').replace(/\b(src|data)="name:([A-Za-z0-9_-]+)"/g, (m, attr, n) => (data.has(n) ? `${attr}="${data.get(n)}"` : m));
 }
 function applyPatch(doc, commands, binaries) {
   for (const c of commands) {

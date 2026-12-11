@@ -81,6 +81,11 @@ export function newOutlineCommand({ dataId, left, top, width, html }) {
   };
 }
 
+/** Freies Medien-div (Bild/PDF/Anhang in einem absolut positionierten div, damit Inhalt per replace änderbar bleibt). */
+export function newMediaBoxCommand({ dataId, left, top, width, html }) {
+  return newOutlineCommand({ dataId, left, top, width, html });
+}
+
 /** Neue Zeichnung als Bild in einem absolut positionierten div (das Bild darin bleibt per replace änderbar). */
 export function newInkCommand({ groupId, partName, left, top, width, height }) {
   return {
@@ -105,8 +110,11 @@ export function deleteInkCommand(groupId) {
 }
 
 /** Block für den Vergleich/Versand serialisieren (ohne unsere Hilfsattribute, ohne id). */
+let inertDoc = null;
 export function serializeBlock(el) {
-  const c = el.cloneNode(true);
+  // Inertes Dokument verhindert, dass Chromium beim Setzen von src="name:..." oder Graph-URLs lädt (CSP)
+  if (!inertDoc && globalThis.document?.implementation) inertDoc = document.implementation.createHTMLDocument('');
+  const c = inertDoc ? inertDoc.importNode(el, true) : el.cloneNode(true);
   const clean = (n) => {
     if (n.nodeType !== 1) return;
     n.removeAttribute('id');
@@ -117,6 +125,14 @@ export function serializeBlock(el) {
     if (n.hasAttribute('data-kl-orig-src')) { n.setAttribute('src', n.getAttribute('data-kl-orig-src')); n.removeAttribute('data-kl-orig-src'); }
     if (n.hasAttribute('data-kl-orig-data')) { n.setAttribute('data', n.getAttribute('data-kl-orig-data')); n.removeAttribute('data-kl-orig-data'); }
     n.removeAttribute('data-kl-res');
+    n.removeAttribute('data-kl-printout');
+    if (n.hasAttribute('data-kl-orig-fullres-src')) { n.setAttribute('data-fullres-src', n.getAttribute('data-kl-orig-fullres-src')); n.removeAttribute('data-kl-orig-fullres-src'); }
+    if (n.hasAttribute('data-kl-part')) {
+      const part = n.getAttribute('data-kl-part');
+      if (n.tagName === 'IMG') n.setAttribute('src', `name:${part}`);
+      else if (n.tagName === 'OBJECT') n.setAttribute('data', `name:${part}`);
+      n.removeAttribute('data-kl-part');
+    }
     for (const k of [...n.querySelectorAll('[data-kladde-ui]')]) k.remove();
     const attrs = [...n.attributes].map((a) => [a.name, a.value]).sort((a, b) => a[0].localeCompare(b[0]));
     for (const [name] of attrs) n.removeAttribute(name);

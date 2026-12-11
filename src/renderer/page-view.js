@@ -4,9 +4,11 @@ import { parseInkML } from './ink/inkml.js';
 import { renderStrokesToPNG } from './ink/render.js';
 import { planInkSave } from './ink/groups.js';
 import {
-  diffContainer, titleCommand, newOutlineCommand, newInkCommand, replaceInkCommand, deleteInkCommand,
+  diffContainer, titleCommand, newOutlineCommand, newMediaBoxCommand, newInkCommand, replaceInkCommand, deleteInkCommand,
   blocksOfContainer, escapeText,
 } from './patch.js';
+import { MediaController } from './media/controller.js';
+import { collectReferencedParts } from './media/logic.js';
 
 const RES_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
 const SAFE_HREF = /^(https?:|mailto:|onenote:)/i;
@@ -39,6 +41,10 @@ function sanitize(root) {
         const r = resUrl(orig);
         if (r) { child.setAttribute('data-kl-orig-src', orig); child.setAttribute('src', r); }
         else if (!/^data:image\//i.test(orig)) child.removeAttribute('src');
+        const fullOrig = child.getAttribute('data-fullres-src') || '';
+        const rf = resUrl(fullOrig);
+        if (rf) { child.setAttribute('data-kl-orig-fullres-src', fullOrig); child.setAttribute('data-fullres-src', rf); }
+        else if (fullOrig && !/^data:image\//i.test(fullOrig)) child.removeAttribute('data-fullres-src');
         child.removeAttribute('srcset');
         child.setAttribute('draggable', 'false');
       }
@@ -76,6 +82,11 @@ function sanitize(root) {
         if (!resId) saveBtn.disabled = true;
 
         chip.append(openBtn, saveBtn);
+        if (isAbs(child)) {
+          chip.style.position = 'absolute';
+          if (child.style.left) chip.style.left = child.style.left;
+          if (child.style.top) chip.style.top = child.style.top;
+        }
         child.after(chip);
       }
       walk(child);
@@ -91,19 +102,31 @@ const parseStylePx = (style, prop, fallback) => {
 };
 
 /** Klon eines Elements für exportCurrentHtml bereinigen (IDs bleiben erhalten). */
+let exportDoc = null;
 function cleanExportNode(el) {
-  const c = el.cloneNode(true);
+  // Inertes Dokument: src="name:..." wird dort nicht geladen (sonst CSP-Meldungen)
+  exportDoc ||= document.implementation.createHTMLDocument('');
+  const c = exportDoc.importNode(el, true);
   const walk = (n) => {
     if (n.nodeType !== 1) return;
-    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced']) n.classList.remove(cls);
+    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox']) n.classList.remove(cls);
     if (!n.getAttribute('class')) n.removeAttribute('class');
     n.removeAttribute('contenteditable');
     n.removeAttribute('data-kl-hidden');
+    n.removeAttribute('data-kl-res');
+    n.removeAttribute('data-kl-printout');
     n.removeAttribute('draggable');
     n.removeAttribute('data-kl-res');
     if (n.tagName === 'A') { n.removeAttribute('target'); n.removeAttribute('rel'); }
     if (n.hasAttribute('data-kl-orig-src')) { n.setAttribute('src', n.getAttribute('data-kl-orig-src')); n.removeAttribute('data-kl-orig-src'); }
     if (n.hasAttribute('data-kl-orig-data')) { n.setAttribute('data', n.getAttribute('data-kl-orig-data')); n.removeAttribute('data-kl-orig-data'); }
+    if (n.hasAttribute('data-kl-orig-fullres-src')) { n.setAttribute('data-fullres-src', n.getAttribute('data-kl-orig-fullres-src')); n.removeAttribute('data-kl-orig-fullres-src'); }
+    if (n.hasAttribute('data-kl-part')) {
+      const part = n.getAttribute('data-kl-part');
+      if (n.tagName === 'IMG') n.setAttribute('src', `name:${part}`);
+      else if (n.tagName === 'OBJECT') n.setAttribute('data', `name:${part}`);
+      n.removeAttribute('data-kl-part');
+    }
     for (const k of [...n.querySelectorAll('[data-kladde-ui]')]) k.remove();
     [...n.children].forEach(walk);
   };
@@ -119,6 +142,8 @@ export class PageView {
     onAttachmentOpen = () => {},
     onAttachmentSaveAs = () => {},
     onAttachmentMenu = () => {},
+    onStatus = () => {},
+    onConfirm = async () => true,
   } = {}) {
     this.scroller = scroller;
     this.onDirty = onDirty;
@@ -133,10 +158,12 @@ export class PageView {
     this.page = null;
     this._dirtyText = false;
     this._hasOfflineInk = false;
+    this.media = new MediaController(this, { onStatus, onConfirm });
     document.execCommand('defaultParagraphSeparator', false, 'p');
   }
 
   clear() {
+    this.media?.clear();
     this.baseInk?.destroy();
     this.editInk?.destroy();
     this.baseInk = this.editInk = null;
@@ -226,14 +253,20 @@ export class PageView {
         const target = el.getAttribute('id') || (dataId ? `#${dataId}` : null);
         if (!target) continue;
         el.classList.add('kl-outline');
-        if (!isAbs(el)) el.classList.add('kl-flow');
-        if (!readOnly) el.setAttribute('contenteditable', 'true');
+        if (dataId.startsWith('kl-mediabox-')) {
+          el.classList.add('kl-mediabox');
+        } else {
+          if (!isAbs(el)) el.classList.add('kl-flow');
+          if (!readOnly) el.setAttribute('contenteditable', 'true');
+        }
         const original = baseHtml ? (baseContainers.get(target) || []) : blocksOfContainer(el);
         this.containers.push({ el, target, original });
       } else if (el.tagName === 'IMG') {
         el.classList.add('kl-free-img');
       }
     }
+    this.newMediaBoxes = [];
+    this.media.attach(page, contentEl);
 
     contentEl.addEventListener('beforeinput', (e) => { if (this.saving) e.preventDefault(); });
     contentEl.addEventListener('input', () => this._markDirty());
@@ -313,6 +346,7 @@ export class PageView {
     this.mode = mode;
     if (!this.page) return;
     const pen = mode === 'pen' && !this.readOnly;
+    if (pen) this.media?.deselect();
     this.editInk.setEnabled(pen);
     this.page.classList.toggle('kl-pen-mode', pen);
     this.onModeChange(mode);
@@ -379,7 +413,7 @@ export class PageView {
       return;
     }
     // Klick auf freie Fläche → neuer Textblock an dieser Stelle
-    if (e.target === this.contentEl || e.target === this.page) {
+    if ((e.target === this.contentEl || e.target === this.page) && !this.media?.consumeJustDeselected?.()) {
       const r = this.page.getBoundingClientRect();
       const left = Math.max(0, e.clientX - r.left);
       const top = Math.max(0, e.clientY - r.top);
@@ -414,7 +448,7 @@ export class PageView {
     sel.addRange(range);
     div.focus();
     div.addEventListener('blur', () => {
-      if (!div.textContent.trim() && !div.querySelector('img')) {
+      if (!div.textContent.trim() && !div.querySelector('img, object')) {
         div.remove();
         this.newOutlines = this.newOutlines.filter((o) => o.el !== div);
       }
@@ -477,10 +511,21 @@ export class PageView {
     for (const o of this.newOutlines) {
       if (!o.el.isConnected) continue;
       const html = blocksOfContainer(o.el).map((b) => b.html).join('');
-      if (!o.el.textContent.trim() && !o.el.querySelector('img')) continue;
+      if (!o.el.textContent.trim() && !o.el.querySelector('img, object')) continue;
       textCommands.push(newOutlineCommand({ dataId: o.dataId, left: o.left, top: o.top, width: o.el.offsetWidth || 600, html }));
     }
+    for (const box of this.newMediaBoxes) {
+      if (!box.el.isConnected) continue;
+      const html = blocksOfContainer(box.el).map((b) => b.html).join('');
+      if (!html) continue;
+      let maxW = box.width || 600;
+      for (const img of box.el.querySelectorAll('img')) {
+        maxW = Math.max(maxW, Number(img.getAttribute('width')) || img.offsetWidth || 0);
+      }
+      textCommands.push(newMediaBoxCommand({ dataId: box.dataId, left: box.left, top: box.top, width: maxW, html }));
+    }
 
+    binaries.push(...this.media.collectBinaries(collectReferencedParts(textCommands)));
     const textChanged = textCommands.length > 0;
 
     // Zeichnungen: bestehende Gruppen aktualisieren (oder bei Herauswandern links/oben neu anlegen),

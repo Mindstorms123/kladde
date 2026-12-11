@@ -58,6 +58,8 @@ const view = new PageView($('#blatt'), {
     { label: 'Öffnen', click: () => openAttachment(resId, name) },
     { label: 'Speichern unter …', click: () => saveAttachmentAs(resId, name) },
   ]),
+  onStatus: (text, opts) => status(text, opts),
+  onConfirm: (text, ja) => frage(text, ja),
 });
 
 // ---------- Status ----------
@@ -86,6 +88,8 @@ function fehler(e, was) {
 function updateSaveState() {
   const dirty = view.isDirty();
   $('#speichern').disabled = !dirty || state.saving || view.readOnly;
+  const canEdit = !!state.page && !view.readOnly && !state.saving;
+  document.querySelectorAll('#medien-werkzeuge button').forEach((b) => { b.disabled = !canEdit; });
   if (dirty && !state.saving) {
     status('Ungespeicherte Änderungen', { sticky: true });
     scheduleAutosave();
@@ -318,6 +322,7 @@ async function openSection(section, refresh = false) {
   state.section = section;
   state.page = null;
   view.clear();
+  updateSaveState();
   document.querySelectorAll('.abschnitt').forEach((b) => b.classList.toggle('aktiv', b.dataset.id === section.id));
   $('#seiten').replaceChildren(el('li', { class: 'hinweis', text: 'Lade …' }));
   try {
@@ -558,7 +563,7 @@ async function deletePage(p) {
     await k.onenote.deletePage(p.id);
     state.pages = state.pages.filter((x) => x.id !== p.id);
     state.queuedIds.delete(p.id);
-    if (state.page?.id === p.id) { state.page = null; view.clear(); }
+    if (state.page?.id === p.id) { state.page = null; view.clear(); updateSaveState(); }
     renderPages();
     status('Seite gelöscht');
   } catch (e) { fehler(e, 'Löschen'); }
@@ -722,6 +727,7 @@ $('#suche').addEventListener('focus', (e) => {
 function showMode(m) {
   document.querySelectorAll('#modus button').forEach((b) => b.classList.toggle('aktiv', b.dataset.mode === m));
   $('#text-werkzeuge').classList.toggle('versteckt', m !== 'text');
+  $('#medien-werkzeuge').classList.toggle('versteckt', m !== 'text');
   $('#stift-werkzeuge').classList.toggle('versteckt', m !== 'pen');
 }
 
@@ -730,6 +736,22 @@ document.querySelectorAll('#text-werkzeuge button').forEach((b) => {
   b.addEventListener('mousedown', (e) => e.preventDefault()); // Auswahl im Text behalten
   b.addEventListener('click', () => view.format(b.dataset.fmt, b.dataset.value));
 });
+
+async function pickAndInsert(opts) {
+  if (!state.page || view.readOnly || state.saving) return;
+  const target = view.media.captureCaretTarget();
+  const files = await k.media.pickFiles(opts);
+  if (files?.length) await view.media.insertFiles(files, target);
+}
+for (const [id, opts] of [
+  ['#einfuegen-bild', { title: 'Bild einfügen', filters: [{ name: 'Bilder', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'] }], multiple: true }],
+  ['#einfuegen-pdf', { title: 'PDF einfügen', filters: [{ name: 'PDF-Dokumente', extensions: ['pdf'] }], multiple: true }],
+  ['#einfuegen-datei', { title: 'Datei als Anhang einfügen', filters: [{ name: 'Alle Dateien', extensions: ['*'] }], multiple: true }],
+]) {
+  const btn = $(id);
+  btn.addEventListener('mousedown', (e) => e.preventDefault());
+  btn.addEventListener('click', () => pickAndInsert(opts));
+}
 
 function selectTool(btn, tool) {
   document.querySelectorAll('#stift-werkzeuge button').forEach((x) => x.classList.toggle('aktiv', x === btn));

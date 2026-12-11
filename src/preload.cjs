@@ -39,6 +39,11 @@ const makeApi = (call) => ({
     saveAs: (resId, filename) => call('attachment:saveAs', resId, filename),
   },
   ink: { load: (pageId) => call('ink:load', pageId), save: (pageId, data) => call('ink:save', pageId, data) },
+  media: {
+    pickFiles: (opts) => call('media:pickFiles', opts),
+    showImageMenu: () => call('media:showImageMenu'),
+    saveFile: (opts) => call('media:saveFile', opts),
+  },
   app: { openExternal: (url) => call('app:openExternal', url), info: () => call('app:info') },
   demo: {
     setOffline: (v) => call('demo:setOffline', v),
