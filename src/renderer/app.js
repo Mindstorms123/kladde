@@ -870,6 +870,8 @@ $('#code-menue-knopf').addEventListener('click', (e) => {
   openContextMenu(r.left, r.bottom + 4, [
     { label: 'Leerer Codeblock (Strg+Umschalt+K)', click: () => view.code.insertCodeBlock({ target }) },
     { label: 'Code aus Datei …', click: () => view.code.insertFromPicker(target) },
+    { separator: true },
+    { label: `${view.code.pasteDetection ? '✓' : '  '} Code beim Einfügen erkennen`, click: () => view.code.setPasteDetection(!view.code.pasteDetection) },
   ]);
 });
 

@@ -24,6 +24,7 @@ import {
   prepareCodeImport,
 } from './datei.js';
 import { classifyFile } from '../media/logic.js';
+import { detectCode, preparePastedCode } from './erkennen.js';
 
 const uid = () => crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 const AUTO_PAIRS_KEY = 'klCodeAutoPairs';
@@ -34,6 +35,13 @@ function loadAutoPairsPref() {
 
 function saveAutoPairsPref(val) {
   try { localStorage.setItem(AUTO_PAIRS_KEY, val ? '1' : '0'); } catch { /* ignore */ }
+}
+
+// Strg+V: Code im eingefügten Text erkennen (Standard: an)
+const PASTE_DETECT_KEY = 'klCodeEinfuegenErkennen';
+
+function loadPasteDetectPref() {
+  try { return localStorage.getItem(PASTE_DETECT_KEY) !== '0'; } catch { return true; }
 }
 
 // Dateiname über dem Codeblock: normaler Absatz (übersteht OneNote sicher), per data-id dem Block zugeordnet
@@ -109,6 +117,18 @@ export class CodeController {
     this.blocks = new Map(); // tableEl -> blockState
     this._autoPairs = loadAutoPairsPref();
     this._onContentInput = (e) => this._handleContentInput(e);
+    this.pasteDetection = loadPasteDetectPref();
+    // Strg+Umschalt+V fügt immer als reinen Text ein (ohne Code-Erkennung)
+    this._plainPasteAt = 0;
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v') this._plainPasteAt = performance.now();
+    }, true);
+  }
+
+  setPasteDetection(val) {
+    this.pasteDetection = !!val;
+    try { localStorage.setItem(PASTE_DETECT_KEY, val ? '1' : '0'); } catch { /* ignore */ }
+    this.onStatus(val ? 'Code wird beim Einfügen erkannt' : 'Code-Erkennung beim Einfügen aus');
   }
 
   attach(_page, contentEl) {
@@ -258,7 +278,7 @@ export class CodeController {
   }
 
   /** Fügt nach dem aktuellen Absatz (oder in einem neuen Textblock) einen Codeblock ein. */
-  insertCodeBlock({ lang = 'auto', code = '', target = null, fileName = '' } = {}) {
+  insertCodeBlock({ lang = 'auto', code = '', target = null, fileName = '', focusEnd = true } = {}) {
     if (!this.view.page || this.view.readOnly || this.view.saving) return null;
     if (this.view.mode === 'pen') this.view.setMode('text');
 
@@ -298,7 +318,7 @@ export class CodeController {
     tbody.append(tr);
     table.append(tbody);
 
-    const { outline, afterBlock, replaceBlock } = pos;
+    const { outline, afterBlock, replaceBlock, beforeBlock } = pos;
     // Leeren einzigen Platzhalter-Absatz (ohne Graph-ID) oder ```-Zeile direkt ersetzen, sonst nach Absatz einfügen
     const replaceEmptySolo = afterBlock
       && afterBlock.tagName === 'P'
@@ -309,6 +329,8 @@ export class CodeController {
 
     if (replaceBlock && replaceBlock.parentElement === outline) {
       replaceBlock.replaceWith(table);
+    } else if (beforeBlock && beforeBlock.parentElement === outline) {
+      beforeBlock.before(table);
     } else if (replaceEmptySolo) {
       afterBlock.replaceWith(table);
     } else if (afterBlock && afterBlock.parentElement === outline) {
@@ -327,12 +349,166 @@ export class CodeController {
     if (state && fileName) this._setCaption(state, fileName);
     this.view._markDirty();
     this.view._fitPage();
-    if (state) {
+    if (state && focusEnd) {
       state.textarea.focus();
       state.textarea.setSelectionRange(normCode.length, normCode.length);
       table.scrollIntoView({ block: 'nearest' });
     }
     return state;
+  }
+
+  // ---------- Einfügen (Strg+V): Code erkennen ----------
+
+  /**
+   * Vom MediaController bei einem Text-Einfügen (ohne Dateien) aufgerufen.
+   * Sieht der Text nach Quelltext aus, wird er als Codeblock eingefügt. true = Ereignis übernommen.
+   */
+  handleTextPaste(e) {
+    if (!this.pasteDetection || this.view.readOnly || this.view.saving || this.view.mode !== 'text' || !this.view.page) return false;
+    if (performance.now() - this._plainPasteAt < 1500) {
+      this._plainPasteAt = 0;
+      return false;
+    }
+    if (e.defaultPrevented || e.target?.closest?.('.kl-code-widget, textarea, input')) return false;
+    const dt = e.clipboardData;
+    const text = dt?.getData('text/plain');
+    if (!text || !text.trim()) return false;
+    const pos = this._pastePosition();
+    if (!pos) return false;
+    let html = '';
+    let vscode = '';
+    try { html = dt.getData('text/html') || ''; } catch { /* ignore */ }
+    try { vscode = dt.getData('vscode-editor-data') || ''; } catch { /* ignore */ }
+    const res = detectCode(text, { html, vscode });
+    if (!res.isCode) return false;
+    const code = preparePastedCode(text);
+    // Zu große Texte bleiben normaler Text (ein Codeblock fasst nur begrenzt viel)
+    if (!code || code.length > CODE_IMPORT_MAX_CHARS || code.split('\n').length > CODE_IMPORT_MAX_LINES) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    this.pasteAsCode(text, code, res.lang || 'auto');
+    return true;
+  }
+
+  /** Absatz (direktes Kind eines Textblocks) an der Einfügemarke – nur in normalen Textblöcken. */
+  _pastePosition() {
+    const sel = getSelection();
+    if (!sel?.rangeCount || !this.view.contentEl?.contains(sel.anchorNode)) return null;
+    const anchorEl = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+    const outline = anchorEl?.closest?.('.kl-outline');
+    if (!outline || outline.classList.contains('kl-mediabox') || outline.classList.contains('kl-inkdata')) return null;
+    // In Tabellen (auch Codeblöcken) und Listen bleibt das normale Einfügen
+    if (anchorEl.closest('table, li') && outline.contains(anchorEl.closest('table, li'))) return null;
+    return { outline };
+  }
+
+  /** Text als Codeblock an der Einfügemarke einfügen; Absatz wird an der Marke geteilt. */
+  pasteAsCode(text, code, lang = 'auto') {
+    const sel = getSelection();
+    if (!sel.isCollapsed) document.execCommand('delete');
+    const pos = this._pastePosition();
+    if (!pos) return null;
+    const { outline } = pos;
+    const r = sel.getRangeAt(0);
+    let block = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+    while (block && block.parentElement !== outline) block = block.parentElement;
+    if (block === outline || !block) block = null;
+
+    const rv = { text, code, block, mode: 'after', splitBlock: null, mergeIdx: 0, trailing: null };
+    let target = { outline, afterBlock: block || outline.lastElementChild };
+    if (block && /^(P|DIV|H[1-6])$/.test(block.tagName) && !block.querySelector('img, object, table, iframe')) {
+      const beforeR = document.createRange();
+      beforeR.setStart(block, 0);
+      beforeR.setEnd(r.startContainer, r.startOffset);
+      const afterR = document.createRange();
+      afterR.setStart(r.startContainer, r.startOffset);
+      afterR.setEnd(block, block.childNodes.length);
+      const beforeEmpty = !beforeR.toString().replace(/\u00a0/g, ' ').trim();
+      const afterEmpty = !afterR.toString().replace(/\u00a0/g, ' ').trim();
+      if (beforeEmpty && afterEmpty) {
+        rv.mode = 'replace';
+        target = { outline, replaceBlock: block };
+      } else if (beforeEmpty) {
+        rv.mode = 'before';
+        target = { outline, beforeBlock: block };
+      } else if (!afterEmpty) {
+        rv.mode = 'split';
+        const frag = afterR.extractContents();
+        rv.mergeIdx = block.childNodes.length;
+        const nb = document.createElement(block.tagName);
+        if (block.getAttribute('style')) nb.setAttribute('style', block.getAttribute('style'));
+        nb.append(frag);
+        block.after(nb);
+        rv.splitBlock = nb;
+      }
+    }
+    const nextBefore = rv.mode === 'before' ? block : rv.mode === 'split' ? rv.splitBlock : (block?.nextElementSibling ?? null);
+    const state = this.insertCodeBlock({ lang, code, target });
+    if (!state) return null;
+    if (state.tableEl.nextElementSibling && state.tableEl.nextElementSibling !== nextBefore) rv.trailing = state.tableEl.nextElementSibling;
+    state.pasteRevert = rv;
+    // „Als Text“ direkt in der Kopfzeile des neuen Blocks (bis zum nächsten Laden der Seite)
+    const asText = document.createElement('button');
+    asText.type = 'button';
+    asText.className = 'kl-code-alstext';
+    asText.textContent = 'Als Text';
+    asText.title = 'Doch als normalen Text einfügen (Strg+Z)';
+    asText.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.revertPasteAsText(state.tableEl);
+    });
+    state.detectedBadge.after(asText);
+    this.onStatus(`Als Code eingefügt (${languageLabel(lang)}) – Strg+Z: als Text`);
+    return state;
+  }
+
+  /** Eingefügten Codeblock wieder durch den eingefügten Text (als normale Absätze) ersetzen. */
+  revertPasteAsText(tableEl) {
+    const state = this.blocks.get(tableEl);
+    const rv = state?.pasteRevert;
+    if (!rv || !tableEl.isConnected || this.view.readOnly || this.view.saving) return false;
+    const text = (state.code === rv.code ? rv.text : state.code).replace(/\r\n?/g, '\n');
+    const outline = tableEl.closest('.kl-outline');
+    clearTimeout(state.copyTimer);
+    this.blocks.delete(tableEl);
+    captionFor(tableEl, state.id)?.remove();
+    if (rv.trailing?.isConnected && !rv.trailing.textContent.trim() && !rv.trailing.querySelector('img, object, table')) rv.trailing.remove();
+
+    const range = document.createRange();
+    if (rv.mode === 'replace' && rv.block) {
+      tableEl.replaceWith(rv.block);
+      range.selectNodeContents(rv.block);
+      range.collapse(true);
+    } else {
+      tableEl.remove();
+      if (rv.mode === 'split' && rv.block?.isConnected && rv.splitBlock?.isConnected) {
+        const idx = Math.min(rv.mergeIdx, rv.block.childNodes.length);
+        rv.block.append(...rv.splitBlock.childNodes);
+        rv.splitBlock.remove();
+        range.setStart(rv.block, idx);
+      } else if (rv.mode === 'before' && rv.block?.isConnected) {
+        range.setStart(rv.block, 0);
+      } else if (rv.block?.isConnected) {
+        range.selectNodeContents(rv.block);
+        range.collapse(false);
+      } else if (outline) {
+        const p = document.createElement('p');
+        p.innerHTML = '<br>';
+        outline.append(p);
+        range.setStart(p, 0);
+      }
+      range.collapse(true);
+    }
+    outline?.focus({ preventScroll: true });
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand('insertText', false, text);
+    this.view._markDirty();
+    this.view._fitPage();
+    this.onStatus('Als Text eingefügt');
+    return true;
   }
 
   mountTable(tableEl) {
@@ -562,7 +738,11 @@ export class CodeController {
     }
 
     state.undo = () => {
-      if (state.historyIdx <= 0) return;
+      if (state.historyIdx <= 0) {
+        // Direkt nach Strg+V als Code: Strg+Z macht daraus wieder normalen Text
+        if (state.pasteRevert) this.revertPasteAsText(tableEl);
+        return;
+      }
       state.historyIdx--;
       const snap = state.history[state.historyIdx];
       applyEdit(snap.code, snap.start, snap.end, { record: false });
