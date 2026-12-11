@@ -36,7 +36,7 @@ test('Dateiendung → Sprache (nur IDs aus der Sprachauswahl)', () => {
     assert.ok(ids.has(lang), `${lang} muss in CODE_LANGUAGES stehen`);
   }
   assert.equal(isCodeFilename('a.py'), true);
-  assert.equal(isCodeFilename('seite.html'), true);
+  assert.equal(isCodeFilename('seite.html'), false); // HTML auf der Seite → interaktive Einbettung
   assert.equal(isCodeFilename('notiz.txt'), false);
   assert.equal(isCodeFilename('bild.png'), false);
   assert.equal(isCodeFilename('brief.pdf'), false);

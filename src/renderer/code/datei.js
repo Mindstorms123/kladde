@@ -31,7 +31,8 @@ const EXT_LANG = {
   yml: 'plaintext', yaml: 'plaintext', toml: 'plaintext',
 };
 // Diese Endungen werden beim Ziehen auf die Seite NICHT automatisch zum Codeblock (bleiben Anhang)
-const NOT_AUTO_CODE = new Set(['txt', 'log', 'csv', 'ini', 'cfg', 'conf', 'yml', 'yaml', 'toml']);
+// .html/.htm auf der Seite → interaktive Einbettung (html-embed); nur auf einem Codeblock als Text
+const NOT_AUTO_CODE = new Set(['txt', 'log', 'csv', 'ini', 'cfg', 'conf', 'yml', 'yaml', 'toml', 'html', 'htm', 'xhtml']);
 
 // Sprach-ID → Standard-Endung für „Als Datei speichern“
 const LANG_EXT = {
