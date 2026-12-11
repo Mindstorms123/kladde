@@ -6,11 +6,12 @@ Reines ES-Modul-Paket für Freihand-Stifteingabe, InkML-Import und PNG-Gruppenex
 
 ### `ink-layer.js`
 - `export class InkLayer`
-  - `constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {}, recognizeShapes = false } = {})`
+  - `constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {}, recognizeShapes = false, snapEnabled = true } = {})`
     Legt ein Größen-Element (`>= 2000×3000` CSS-px, wächst beim Zeichnen nach unten/rechts mit) sowie zwei `<canvas>`-Ebenen (Hauptebene + inkrementelle Vorschau-Ebene) absolut in `host` an.
   - `setEnabled(on)` — bei `false` werden Pointer-Events durchgereicht (`pointer-events: none`) und eine aktive Auswahl aufgehoben; Striche bleiben sichtbar.
   - `setTool(tool)` / `getTool()` — `{ kind: 'pen' | 'highlighter' | 'eraser' | 'lasso' | 'shape', shape?: string, color: '#rrggbb', width: number }`.
   - `setShapeRecognition(on)` / `getShapeRecognition()` — aktiviert bzw. deaktiviert automatische Freihand-Formerkennung beim Absetzen (zusätzlich gilt immer Halten-zum-Formen nach ~0,6 s Stillhalten).
+  - `setSnapEnabled(on)` / `getSnapEnabled()` — aktiviert bzw. deaktiviert Hilfslinien und Einrasten („Smart Guides“) für Formwerkzeug, Auto-Form und Lasso-Verschieben/-Skalieren (`Alt` unterdrückt vorübergehend; Freihand-Striche rasten nie ein).
   - `setStrokes(strokes)` / `getStrokes()` — lädt bzw. kopiert alle Striche (inkl. `source`, optionalem `shape` und unverändertem `groupId`).
   - `hasSelection()`, `getSelection()`, `clearSelection()`, `deleteSelection()`, `recolorSelection(color)` — Auswahlverwaltung für das Lasso-Werkzeug (inkl. `onSelectionChange(ids)`-Callback).
   - `undo()`, `redo()`, `canUndo()`, `canRedo()` — Rückgängig/Wiederholen pro Strich, Radier-Wischbewegung bzw. Auswahlaktion (Verschieben, Skalieren, Löschen, Einfügen/Duplizieren, Umfärben).
@@ -41,6 +42,13 @@ Reines ES-Modul-Paket für Freihand-Stifteingabe, InkML-Import und PNG-Gruppenex
 - `recognizeShape(rawPoints)` — erkennt aus Freihandpunkten Linie, Pfeil, Kreis/Ellipse, Dreieck, Rechteck/Quadrat (auch gedreht), Raute und konvexe Vielecke (5–8 Ecken) mit leichtem Einrasten; schließt kurze Striche (< 24 px) und Handschrift/Ziffern konservativ aus.
 - `recognizeTwoStrokeArrow(lineStroke, tipRawPoints)` — optionales Zusammenfassen von Linie + direkt folgender V-Spitze zu einem Pfeil.
 - `buildShapeStrokes(shapeType, startPt, currPt, { color, width, shift })` / `SHAPE_DEFINITIONS` — erzeugt dicht abgetastete Normalstriche (konstanter Druck) für das Formen-Menü (`line`, `arrow`, `double-arrow`, `rectangle`, `ellipse`, `triangle`, `right-triangle`, `diamond`, `pentagon`, `hexagon`, `axes`, `grid`), inkl. 1:1-/15°-Umschalt-Einrasten.
+
+### `snap.js` (ohne DOM-Zugriff auf Modulebene, direkt in Node importierbar)
+- `collectSnapTargets(strokes, excludeIds, options)` — sammelt Kanten, Mitten, Ecken/Endpunkte/Kantenmittelpunkte und Objekt-Bounds anderer Formen und Strichgruppen (optional auf den sichtbaren Bereich gefiltert).
+- `snapAngle(a, b, tolDeg)` — rastet Linien auf 0°/45°/90°-Vielfache ein und liefert eine gestrichelte Achsverlängerung.
+- `snapPoint(p, targets, tolerance)` — rastet Endpunkte/Ecken an Ecken, Endpunkten und Kantenmittelpunkten anderer Formen ein (Kreisanzeige).
+- `snapRect(rect, targets, tolerance, options)` / `snapScale(...)` / `equalSpacing(rect, targets, tolerance)` — Kanten-/Mittenausrichtung, gleiche Abstände (`↔`) und gleiche Breite/Höhe (Maßlinie) inkl. Hilfslinien-Deskriptoren.
+- `snapRecognizedShape(match, targets, tolerance, angleTolDeg)` — richtet Auto-Form-Ergebnisse vor dem Übernehmen an Zielen aus.
 
 ### Demo
 - Starten mit `npx electron src/renderer/ink/demo-main.cjs` (lädt `demo.html` + `demo.js`).
