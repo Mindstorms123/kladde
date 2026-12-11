@@ -302,7 +302,9 @@ export class PageView {
     const baseGroups = {};
     const rawBaseInk = baseInk?.groups || (!queued ? localInk?.groups : {}) || {};
     for (const [gid, g] of Object.entries(rawBaseInk)) {
-      const img = baseDoc.body?.querySelector(`img[data-id="kl-ink-${CSS.escape(gid)}"]`);
+      // Ohne eigenen Ausgangsstand ist baseDoc === doc, dessen Inhalt schon nach contentEl verschoben wurde
+      const scope = baseHtml ? baseDoc.body : contentEl;
+      const img = scope?.querySelector(`img[data-id="kl-ink-${CSS.escape(gid)}"]`);
       if (img) baseGroups[gid] = g;
     }
     this.localInk = { groups: baseGroups };
