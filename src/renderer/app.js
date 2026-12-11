@@ -743,6 +743,7 @@ $('#suche').addEventListener('focus', (e) => {
 
 // ---------- Modus & Werkzeuge ----------
 let recognizeShapes = localStorage.getItem('formenErkennen') === '1';
+let snapEnabled = localStorage.getItem('einrasten') !== '0';
 let currentPenColor = '#1d2a44';
 
 function isShapesMenuOpen() {
@@ -761,6 +762,14 @@ function updateShapeRecognitionBtn() {
 }
 updateShapeRecognitionBtn();
 
+function updateSnapBtn() {
+  const btn = $('#einrasten');
+  if (!btn) return;
+  btn.classList.toggle('aktiv', snapEnabled);
+  btn.setAttribute('aria-pressed', String(snapEnabled));
+}
+updateSnapBtn();
+
 function showMode(m) {
   document.querySelectorAll('#modus button').forEach((b) => b.classList.toggle('aktiv', b.dataset.mode === m));
   $('#text-werkzeuge').classList.toggle('versteckt', m !== 'text');
@@ -768,6 +777,7 @@ function showMode(m) {
   $('#stift-werkzeuge').classList.toggle('versteckt', m !== 'pen');
   if (m !== 'pen') setShapesMenuOpen(false);
   view.editInk?.setShapeRecognition(recognizeShapes);
+  view.editInk?.setSnapEnabled?.(snapEnabled);
 }
 
 document.querySelectorAll('#modus button').forEach((b) => b.addEventListener('click', () => view.setMode(b.dataset.mode)));
@@ -833,6 +843,12 @@ $('#formen-erkennen').addEventListener('click', () => {
   localStorage.setItem('formenErkennen', recognizeShapes ? '1' : '0');
   updateShapeRecognitionBtn();
   view.editInk?.setShapeRecognition(recognizeShapes);
+});
+$('#einrasten')?.addEventListener('click', () => {
+  snapEnabled = !snapEnabled;
+  localStorage.setItem('einrasten', snapEnabled ? '1' : '0');
+  updateSnapBtn();
+  view.editInk?.setSnapEnabled?.(snapEnabled);
 });
 $('#breite').addEventListener('change', () => {
   const t = view.tool;

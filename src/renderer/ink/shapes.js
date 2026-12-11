@@ -133,7 +133,7 @@ function sampleSegment(a, b, step = SAMPLE_STEP_PX, includeStart = true) {
   return out;
 }
 
-function samplePolyline(vertices, closed = false, step = SAMPLE_STEP_PX) {
+export function samplePolyline(vertices, closed = false, step = SAMPLE_STEP_PX) {
   if (!vertices || vertices.length === 0) return [];
   if (vertices.length === 1) return [makePt(vertices[0].x, vertices[0].y)];
   const out = [];
@@ -147,7 +147,7 @@ function samplePolyline(vertices, closed = false, step = SAMPLE_STEP_PX) {
   return out;
 }
 
-function sampleEllipsePoints(cx, cy, rx, ry, angle = 0, step = SAMPLE_STEP_PX) {
+export function sampleEllipsePoints(cx, cy, rx, ry, angle = 0, step = SAMPLE_STEP_PX) {
   const approxCirc = Math.PI * (3 * (rx + ry) - Math.sqrt((3 * rx + ry) * (rx + 3 * ry)));
   const n = clamp(Math.ceil(approxCirc / step), 24, 240);
   const cosA = Math.cos(angle);
@@ -162,7 +162,7 @@ function sampleEllipsePoints(cx, cy, rx, ry, angle = 0, step = SAMPLE_STEP_PX) {
   return out;
 }
 
-function sampleArrowPoints(a, b, { doubleEnded = false, headLen = null, step = SAMPLE_STEP_PX } = {}) {
+export function sampleArrowPoints(a, b, { doubleEnded = false, headLen = null, step = SAMPLE_STEP_PX } = {}) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const len = Math.hypot(dx, dy);
