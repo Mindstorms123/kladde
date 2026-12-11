@@ -31,6 +31,8 @@ Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt 
 | ✅ | Notizbücher, Abschnittsgruppen, Abschnitte, Seiten (mit Unterseiten-Ebenen) |
 | ✅ | Seiten lesen mit Text, Listen, Tabellen, Bildern, Aufgaben-Kästchen; offline lesen aus dem Zwischenspeicher |
 | ✅ | Text bearbeiten (fett, kursiv, Überschriften, Listen, Aufgaben), neue Textblöcke per Klick, Titel ändern |
+| ✅ | Bilder einfügen (Werkzeugleiste, Zwischenablage, Drag & Drop), skalieren, verschieben, löschen, Vollbild-Lightbox & „Bild speichern unter …“ |
+| ✅ | PDFs als Seiten-Ausdruck (via pdf.js) + Anhang sowie beliebige Dateien als Anhang einfügen |
 | ✅ | Neue Seiten anlegen, Seiten löschen (Rechtsklick in der Seitenliste) |
 | ✅ | Stift: Druck, Farben, Textmarker, Radierer/Radier-Ende, Rückgängig; Finger scrollt |
 | ✅ | Handschrift aus OneNote wird angezeigt (InkML), sofern Graph sie liefert |
@@ -42,7 +44,7 @@ Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt 
 ## Aufbau
 
 - `src/main/` – Hauptprozess: Anmeldung (MSAL, PKCE über localhost), Graph-Zugriff mit Drosselungs-Wiederholung, Zwischenspeicher, `kladde-res://` für Bilder
-- `src/renderer/` – Oberfläche; `page-view.js` (Seite anzeigen/bearbeiten), `patch.js` (Änderungen → Graph-PATCH-Befehle), `ink/` (Stift-Modul)
+- `src/renderer/` – Oberfläche; `page-view.js` (Seite anzeigen/bearbeiten), `patch.js` (Änderungen → Graph-PATCH-Befehle), `ink/` (Stift-Modul), `media/` (Bilder, PDFs, Anhänge), `vendor/pdfjs/` (PDF.js)
 - `build/`, `flatpak/`, `electron-builder.yml` – Pakete
 
 ## Lizenz

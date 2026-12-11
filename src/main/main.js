@@ -1,5 +1,5 @@
 // Kladde – Hauptprozess
-import { app, BrowserWindow, ipcMain, protocol, shell, Menu } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, shell, Menu, dialog } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getConfig, setConfig } from './config.js';
@@ -123,6 +123,16 @@ function wrap(fn) {
 
 const isOffline = (e) => e?.code === 'OFFLINE';
 
+const MIME_BY_EXT = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.bmp': 'image/bmp', '.svg': 'image/svg+xml', '.avif': 'image/avif',
+  '.pdf': 'application/pdf', '.zip': 'application/zip', '.txt': 'text/plain', '.csv': 'text/csv',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+const mimeFromPath = (p) => MIME_BY_EXT[path.extname(p).toLowerCase()] || 'application/octet-stream';
+
 function registerIpc() {
   ipcMain.handle('config:get', wrap(async () => getConfig()));
   ipcMain.handle('config:set', wrap(async (patch) => {
@@ -207,6 +217,33 @@ function registerIpc() {
   // Lokale Stift-Daten (Vektoren der von Kladde erzeugten Zeichnungen)
   ipcMain.handle('ink:load', wrap(async (pageId) => store.readJSON('stift', pageId) || { groups: {} }));
   ipcMain.handle('ink:save', wrap(async (pageId, data) => { store.writeJSON('stift', pageId, data); }));
+
+  ipcMain.handle('media:pickFiles', wrap(async ({ title = 'Datei auswählen', filters = [], multiple = true } = {}) => {
+    const properties = multiple ? ['openFile', 'multiSelections'] : ['openFile'];
+    const res = await dialog.showOpenDialog(win, { title, filters, properties });
+    if (res.canceled || !res.filePaths.length) return [];
+    return Promise.all(res.filePaths.map(async (p) => ({
+      name: path.basename(p),
+      type: mimeFromPath(p),
+      data: new Uint8Array(await fs.promises.readFile(p)),
+    })));
+  }));
+  ipcMain.handle('media:showImageMenu', wrap(() => new Promise((resolve) => {
+    let choice = null;
+    const menu = Menu.buildFromTemplate([
+      { label: 'In Originalgröße anzeigen', click: () => { choice = 'lightbox'; } },
+      { type: 'separator' },
+      { label: 'Bild speichern unter …', click: () => { choice = 'save'; } },
+    ]);
+    menu.popup({ window: win, callback: () => resolve(choice) });
+  })));
+  ipcMain.handle('media:saveFile', wrap(async ({ defaultName = 'bild.png', data } = {}) => {
+    const safeName = path.basename(String(defaultName || 'bild.png')) || 'bild.png';
+    const res = await dialog.showSaveDialog(win, { defaultPath: safeName });
+    if (res.canceled || !res.filePath) return { saved: false };
+    await fs.promises.writeFile(res.filePath, Buffer.from(data));
+    return { saved: true, name: path.basename(res.filePath) };
+  }));
 
   ipcMain.handle('app:openExternal', wrap(async (url) => openExternal(url)));
   ipcMain.handle('app:info', wrap(async () => ({

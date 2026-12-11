@@ -3,8 +3,10 @@ import { InkLayer } from './ink/ink-layer.js';
 import { parseInkML } from './ink/inkml.js';
 import { clusterStrokes, strokesBounds, renderStrokesToPNG } from './ink/render.js';
 import {
-  diffContainer, titleCommand, newOutlineCommand, newInkCommand, replaceInkCommand, deleteInkCommand,
+  diffContainer, titleCommand, newOutlineCommand, newMediaBoxCommand, newInkCommand, replaceInkCommand, deleteInkCommand,
 } from './patch.js';
+import { MediaController } from './media/controller.js';
+import { collectReferencedParts } from './media/logic.js';
 
 const RES_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
 const SAFE_HREF = /^(https?:|mailto:|onenote:)/i;
@@ -37,18 +39,31 @@ function sanitize(root) {
         const r = resUrl(orig);
         if (r) { child.setAttribute('data-kl-orig-src', orig); child.setAttribute('src', r); }
         else if (!/^data:image\//i.test(orig)) child.removeAttribute('src');
+        const fullOrig = child.getAttribute('data-fullres-src') || '';
+        const rf = resUrl(fullOrig);
+        if (rf) { child.setAttribute('data-kl-orig-fullres-src', fullOrig); child.setAttribute('data-fullres-src', rf); }
+        else if (fullOrig && !/^data:image\//i.test(fullOrig)) child.removeAttribute('data-fullres-src');
         child.removeAttribute('srcset');
         child.setAttribute('draggable', 'false');
       }
       if (child.tagName === 'OBJECT') {
         // Dateianhang: nicht einbetten, sondern als Hinweis anzeigen
+        const orig = child.getAttribute('data') || '';
+        const r = resUrl(orig) || (/^data:/i.test(orig) ? orig : '');
         const name = child.getAttribute('data-attachment') || 'Anhang';
         child.removeAttribute('data');
         child.setAttribute('data-kl-hidden', '');
+        if (r) child.setAttribute('data-kl-res', r);
         const chip = document.createElement('span');
         chip.className = 'kl-attachment';
         chip.setAttribute('data-kladde-ui', '');
         chip.setAttribute('contenteditable', 'false');
+        if (r) chip.setAttribute('data-kl-res', r);
+        if (isAbs(child)) {
+          chip.style.position = 'absolute';
+          if (child.style.left) chip.style.left = child.style.left;
+          if (child.style.top) chip.style.top = child.style.top;
+        }
         chip.textContent = `📎 ${name}`;
         child.after(chip);
       }
@@ -58,17 +73,29 @@ function sanitize(root) {
   walk(root);
 }
 
+let inertDoc = null;
 /** Block für den Vergleich/Versand serialisieren (ohne unsere Hilfsattribute, ohne id). */
 function serialize(el) {
-  const c = el.cloneNode(true);
+  // Inertes Dokument verhindert, dass Chromium beim Setzen von src="name:..." oder Graph-URLs lädt (CSP)
+  inertDoc ||= document.implementation.createHTMLDocument('');
+  const c = inertDoc.importNode(el, true);
   const clean = (n) => {
     if (n.nodeType !== 1) return;
     n.removeAttribute('id');
     n.removeAttribute('contenteditable');
     n.removeAttribute('data-kl-hidden');
+    n.removeAttribute('data-kl-res');
+    n.removeAttribute('data-kl-printout');
     n.removeAttribute('draggable');
     if (n.tagName === 'A') { n.removeAttribute('target'); n.removeAttribute('rel'); }
     if (n.hasAttribute('data-kl-orig-src')) { n.setAttribute('src', n.getAttribute('data-kl-orig-src')); n.removeAttribute('data-kl-orig-src'); }
+    if (n.hasAttribute('data-kl-orig-fullres-src')) { n.setAttribute('data-fullres-src', n.getAttribute('data-kl-orig-fullres-src')); n.removeAttribute('data-kl-orig-fullres-src'); }
+    if (n.hasAttribute('data-kl-part')) {
+      const part = n.getAttribute('data-kl-part');
+      if (n.tagName === 'IMG') n.setAttribute('src', `name:${part}`);
+      else if (n.tagName === 'OBJECT') n.setAttribute('data', `name:${part}`);
+      n.removeAttribute('data-kl-part');
+    }
     for (const k of [...n.querySelectorAll('[data-kladde-ui]')]) k.remove();
     [...n.children].forEach(clean);
   };
@@ -93,7 +120,7 @@ function blocksOf(container) {
 const isAbs = (el) => /position\s*:\s*absolute/i.test(el.getAttribute('style') || '');
 
 export class PageView {
-  constructor(scroller, { onDirty = () => {}, onModeChange = () => {} } = {}) {
+  constructor(scroller, { onDirty = () => {}, onModeChange = () => {}, onStatus = () => {}, onConfirm = async () => true } = {}) {
     this.scroller = scroller;
     this.onDirty = onDirty;
     this.onModeChange = onModeChange;
@@ -102,10 +129,12 @@ export class PageView {
     this.tool = { kind: 'pen', color: '#1d2a44', width: 2.2 };
     this.page = null;
     this._dirtyText = false;
+    this.media = new MediaController(this, { onStatus, onConfirm });
     document.execCommand('defaultParagraphSeparator', false, 'p');
   }
 
   clear() {
+    this.media?.clear();
     this.baseInk?.destroy();
     this.editInk?.destroy();
     this.baseInk = this.editInk = null;
@@ -163,16 +192,23 @@ export class PageView {
       if (el.tagName === 'DIV') {
         const target = el.getAttribute('id') || (el.getAttribute('data-id') ? `#${el.getAttribute('data-id')}` : null);
         if (!target) continue;
-        if ((el.getAttribute('data-id') || '').startsWith('kl-inkbox-')) continue; // Zeichnungen
+        const dataId = el.getAttribute('data-id') || '';
+        if (dataId.startsWith('kl-inkbox-')) continue; // Zeichnungen
         el.classList.add('kl-outline');
-        if (!isAbs(el)) el.classList.add('kl-flow');
-        if (!readOnly) el.setAttribute('contenteditable', 'true');
+        if (dataId.startsWith('kl-mediabox-')) {
+          el.classList.add('kl-mediabox');
+        } else {
+          if (!isAbs(el)) el.classList.add('kl-flow');
+          if (!readOnly) el.setAttribute('contenteditable', 'true');
+        }
         this.containers.push({ el, target, original: blocksOf(el) });
       } else if (el.tagName === 'IMG') {
         el.classList.add('kl-free-img');
       }
     }
     this.newOutlines = [];
+    this.newMediaBoxes = [];
+    this.media.attach(page, contentEl);
 
     contentEl.addEventListener('beforeinput', (e) => { if (this.saving) e.preventDefault(); });
     contentEl.addEventListener('input', () => this._markDirty());
@@ -235,6 +271,7 @@ export class PageView {
     this.mode = mode;
     if (!this.page) return;
     const pen = mode === 'pen' && !this.readOnly;
+    if (pen) this.media?.deselect();
     this.editInk.setEnabled(pen);
     this.page.classList.toggle('kl-pen-mode', pen);
     this.onModeChange(mode);
@@ -273,7 +310,7 @@ export class PageView {
       return;
     }
     // Klick auf freie Fläche → neuer Textblock an dieser Stelle
-    if (e.target === this.contentEl || e.target === this.page) {
+    if ((e.target === this.contentEl || e.target === this.page) && !this.media?.consumeJustDeselected?.()) {
       const r = this.page.getBoundingClientRect();
       const left = Math.max(0, e.clientX - r.left);
       const top = Math.max(0, e.clientY - r.top);
@@ -296,7 +333,7 @@ export class PageView {
     sel.addRange(range);
     div.focus();
     div.addEventListener('blur', () => {
-      if (!div.textContent.trim() && !div.querySelector('img')) {
+      if (!div.textContent.trim() && !div.querySelector('img, object')) {
         div.remove();
         this.newOutlines = this.newOutlines.filter((o) => o.el !== div);
       }
@@ -335,10 +372,21 @@ export class PageView {
     for (const o of this.newOutlines) {
       if (!o.el.isConnected) continue;
       const html = blocksOf(o.el).map((b) => b.html).join('');
-      if (!o.el.textContent.trim() && !o.el.querySelector('img')) continue;
+      if (!o.el.textContent.trim() && !o.el.querySelector('img, object')) continue;
       commands.push(newOutlineCommand({ dataId: o.dataId, left: o.left, top: o.top, width: o.el.offsetWidth || 600, html }));
     }
+    for (const box of this.newMediaBoxes) {
+      if (!box.el.isConnected) continue;
+      const html = blocksOf(box.el).map((b) => b.html).join('');
+      if (!html) continue;
+      let maxW = box.width || 600;
+      for (const img of box.el.querySelectorAll('img')) {
+        maxW = Math.max(maxW, Number(img.getAttribute('width')) || img.offsetWidth || 0);
+      }
+      commands.push(newMediaBoxCommand({ dataId: box.dataId, left: box.left, top: box.top, width: maxW, html }));
+    }
 
+    binaries.push(...this.media.collectBinaries(collectReferencedParts(commands)));
     const textChanged = commands.length > 0;
 
     // Zeichnungen: bestehende Gruppen aktualisieren, neue Striche möglichst an eine passende Gruppe anhängen

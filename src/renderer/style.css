@@ -132,12 +132,79 @@ body.leiste-zu .baum, body.leiste-zu .seiten { visibility: hidden; border: 0; }
 .kl-outline.kl-flow { margin: 120px 48px 0; max-width: 680px; }
 .kl-outline p { margin: 0; }
 .kl-outline h1, .kl-outline h2, .kl-outline h3 { margin: .3em 0; }
-.kl-outline img { max-width: 100%; }
+.kl-outline img { max-width: 100%; height: auto; }
+.kl-mediabox img { max-width: none; display: block; margin-top: 8px; }
+img[data-kl-printout] {
+  display: block;
+  margin: 10px 0;
+  border: 1px solid var(--linie);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .08);
+  background: #fff;
+}
 .kl-outline table { border-collapse: collapse; }
 .kl-outline td, .kl-outline th { border: 1px solid #a3a3a3; padding: 2px 6px; vertical-align: top; }
 .kl-ink-replaced { visibility: hidden; }
 [data-kl-hidden] { display: none; }
 .kl-attachment { display: inline-block; padding: 2px 8px; border: 1px solid var(--linie); border-radius: 12px; background: var(--papier); font-family: var(--schrift-ui); font-size: 12px; }
+
+/* Bildauswahl, Griffe & Drag-Drop */
+.kl-page.kl-drop-ziel { outline: 2px dashed var(--akzent); outline-offset: -8px; }
+.kl-img-sel {
+  position: absolute;
+  border: 2px solid var(--akzent);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .85);
+  pointer-events: auto;
+  cursor: move;
+  z-index: 20;
+}
+.kl-img-sel.kl-readonly { cursor: default; }
+.kl-img-sel.kl-readonly .kl-img-handle { display: none; }
+.kl-img-sel.kl-dragging { opacity: .65; border-style: dashed; }
+.kl-img-handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: #fff;
+  border: 2px solid var(--akzent);
+  border-radius: 2px;
+}
+.kl-img-handle-nw { left: -6px; top: -6px; cursor: nwse-resize; }
+.kl-img-handle-ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.kl-img-handle-sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.kl-img-handle-se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+
+/* Lightbox */
+dialog.kl-lightbox[open] {
+  max-width: 94vw;
+  max-height: 92vh;
+  width: auto;
+  padding: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+dialog.kl-lightbox::backdrop { background: rgba(15, 22, 36, .75); }
+.kl-lightbox-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--linie);
+  background: var(--papier);
+}
+.kl-lightbox-title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kl-lightbox-stage {
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: #1f2430;
+  min-width: 320px;
+  min-height: 220px;
+}
+.kl-lightbox-stage img { max-width: 88vw; max-height: 80vh; object-fit: contain; cursor: zoom-in; background: #fff; }
+.kl-lightbox-stage.kl-zoom-1zu1 { place-items: start; }
+.kl-lightbox-stage.kl-zoom-1zu1 img { max-width: none; max-height: none; cursor: zoom-out; }
 
 /* Aufgaben (OneNote-Tag „to-do“) */
 [data-tag^="to-do"] { position: relative; padding-left: 22px; }

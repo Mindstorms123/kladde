@@ -81,6 +81,11 @@ export function newOutlineCommand({ dataId, left, top, width, html }) {
   };
 }
 
+/** Freies Medien-div (Bild/PDF/Anhang in einem absolut positionierten div, damit Inhalt per replace änderbar bleibt). */
+export function newMediaBoxCommand({ dataId, left, top, width, html }) {
+  return newOutlineCommand({ dataId, left, top, width, html });
+}
+
 /** Neue Zeichnung als Bild in einem absolut positionierten div (das Bild darin bleibt per replace änderbar). */
 export function newInkCommand({ groupId, partName, left, top, width, height }) {
   return {
