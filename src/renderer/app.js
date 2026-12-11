@@ -840,13 +840,6 @@ $('#breite').addEventListener('change', () => {
   if (t.kind === 'highlighter') view.setTool({ width: width() * 5 });
 });
 
-// Beim Aufziehen einer Form mit der Maus soll autoPen nicht sofort in den Textmodus wechseln
-$('#blatt').addEventListener('pointerdown', (e) => {
-  if (view.autoPen && view.mode === 'pen' && e.pointerType === 'mouse' && e.button === 0 && view.tool?.kind === 'shape') {
-    view.autoPen = false;
-    Promise.resolve().then(() => { view.autoPen = true; });
-  }
-}, true);
 
 for (const b of [$('#undo'), $('#redo')]) b.addEventListener('mousedown', (e) => e.preventDefault());
 $('#undo').addEventListener('click', () => view.undo());
