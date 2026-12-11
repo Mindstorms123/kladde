@@ -32,6 +32,7 @@ Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt 
 | ✅ | Seiten lesen mit Text, Listen, Tabellen, Bildern, Aufgaben-Kästchen; offline lesen aus dem Zwischenspeicher |
 | ✅ | Text bearbeiten (fett, kursiv, Überschriften, Listen, Aufgaben), neue Textblöcke per Klick, Titel ändern |
 | ✅ | Codeblöcke mit Live-Syntaxhervorhebung (highlight.js, Einrückung, Zeilennummern, Kopieren) – als einzellige Tabelle mit Inline-Farben in OneNote |
+| ✅ | Code aus Dateien: „Code ▾ › Code aus Datei …“, „Datei …“ im Codeblock (ersetzen/anhängen) oder Quelltext-Datei auf Seite/Block ziehen; Sprache aus der Endung, Dateiname als Zeile über dem Block, UTF-8/BOM/UTF-16 mit Windows-1252-Rückfall, Binärdateien abgelehnt, Grenze 10 000 Zeilen / 300 KB (sonst nur der Anfang); „Als Datei …“ speichert den Code wieder als Datei |
 | ✅ | Neue Seiten anlegen; Seiten verschieben, kopieren und löschen (Rechtsklick in der Seitenliste oder Ziehen auf Abschnitt) |
 | ✅ | Offline bearbeiten zwischengespeicherter Seiten (Text + Stift) mit Warteschlange, automatischem Abgleich und Offline-Kopie bei Konflikten |
 | ✅ | Dateianhänge öffnen und über „Speichern unter …“ sichern |

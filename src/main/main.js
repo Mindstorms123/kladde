@@ -439,15 +439,20 @@ function registerIpc() {
   ipcMain.handle('ink:load', wrap(async (pageId) => store.readJSON('stift', pageId) || { groups: {} }));
   ipcMain.handle('ink:save', wrap(async (pageId, data) => { store.writeJSON('stift', pageId, data); }));
 
-  ipcMain.handle('media:pickFiles', wrap(async ({ title = 'Datei auswählen', filters = [], multiple = true } = {}) => {
+  ipcMain.handle('media:pickFiles', wrap(async ({ title = 'Datei auswählen', filters = [], multiple = true, maxBytes = 0 } = {}) => {
     const properties = multiple ? ['openFile', 'multiSelections'] : ['openFile'];
-    const res = await dialog.showOpenDialog(win, { title, filters, properties });
+    // Testhilfe (nur Demo): KLADDE_TEST_OPEN_FILE=<pfad> ersetzt den Dateidialog
+    const testFile = demo.enabled && process.env.KLADDE_TEST_OPEN_FILE;
+    const res = testFile
+      ? { canceled: false, filePaths: [testFile] }
+      : await dialog.showOpenDialog(win, { title, filters, properties });
     if (res.canceled || !res.filePaths.length) return [];
-    return Promise.all(res.filePaths.map(async (p) => ({
-      name: path.basename(p),
-      type: mimeFromPath(p),
-      data: new Uint8Array(await fs.promises.readFile(p)),
-    })));
+    return Promise.all(res.filePaths.map(async (p) => {
+      const size = (await fs.promises.stat(p)).size;
+      // Zu große Dateien gar nicht erst einlesen (der Aufrufer meldet das)
+      if (maxBytes > 0 && size > maxBytes) return { name: path.basename(p), type: mimeFromPath(p), size, tooLarge: true, data: new Uint8Array(0) };
+      return { name: path.basename(p), type: mimeFromPath(p), size, data: new Uint8Array(await fs.promises.readFile(p)) };
+    }));
   }));
   ipcMain.handle('media:showImageMenu', wrap(() => new Promise((resolve) => {
     let choice = null;
@@ -460,7 +465,11 @@ function registerIpc() {
   })));
   ipcMain.handle('media:saveFile', wrap(async ({ defaultName = 'bild.png', data } = {}) => {
     const safeName = path.basename(String(defaultName || 'bild.png')) || 'bild.png';
-    const res = await dialog.showSaveDialog(win, { defaultPath: safeName });
+    // Testhilfe (nur Demo): KLADDE_TEST_SAVE_DIR=<ordner> speichert ohne Dialog dorthin
+    const testDir = demo.enabled && process.env.KLADDE_TEST_SAVE_DIR;
+    const res = testDir
+      ? { canceled: false, filePath: path.join(testDir, safeName) }
+      : await dialog.showSaveDialog(win, { defaultPath: safeName });
     if (res.canceled || !res.filePath) return { saved: false };
     await fs.promises.writeFile(res.filePath, Buffer.from(data));
     return { saved: true, name: path.basename(res.filePath) };

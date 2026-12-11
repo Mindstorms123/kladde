@@ -153,6 +153,7 @@ export class PageView {
     onMenu = null,
     onStatus = () => {},
     onConfirm = async () => true,
+    onChoose = null,
   } = {}) {
     this.scroller = scroller;
     this.onDirty = onDirty;
@@ -168,7 +169,7 @@ export class PageView {
     this._dirtyText = false;
     this._hasOfflineInk = false;
     this.media = new MediaController(this, { onStatus, onConfirm, onMenu });
-    this.code = new CodeController(this, { onStatus });
+    this.code = new CodeController(this, { onStatus, onConfirm, onChoose });
     document.execCommand('defaultParagraphSeparator', false, 'p');
   }
 

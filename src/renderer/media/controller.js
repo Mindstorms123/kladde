@@ -437,7 +437,10 @@ export class MediaController {
     e.preventDefault();
     e.stopPropagation();
     if (this.view.mode === 'pen') this.view.setMode('text');
-    this.insertFiles(files, this._dropInsertionTarget(e));
+    const target = this._dropInsertionTarget(e);
+    // Quelltext-Dateien (bzw. alles Textartige auf einem Codeblock) übernimmt der CodeController
+    const rest = this.view.code?.takeDroppedFiles?.(files, e, target) ?? files;
+    if (rest.length) this.insertFiles(rest, target);
   }
 
   // ---------- Auswahl, Skalieren, Verschieben, Löschen ----------

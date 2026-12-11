@@ -56,6 +56,9 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .marke { font-weight: 700; letter-spacing: .02em; color: var(--tinte-2); margin-right: 6px; }
 .gruppe { display: flex; gap: 2px; align-items: center; padding-right: 10px; border-right: 1px solid var(--linie); }
 .gruppe.versteckt { display: none; }
+/* „▾“ direkt am Code-Knopf (Codeblock leer oder aus Datei) */
+#text-werkzeuge [data-fmt="code"] { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.code-menue-knopf { margin-left: -2px; padding-left: 4px; padding-right: 4px; min-width: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .rechts { margin-left: auto; display: flex; gap: 6px; align-items: center; min-width: 0; flex: 0 1 auto; justify-content: flex-end; }
 .status { color: var(--grau); font-size: 13px; min-width: 0; flex: 0 1 auto; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rechts > :not(.status) { flex: none; }
@@ -401,6 +404,10 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
   background: var(--tinte);
   border-color: var(--tinte);
   color: #fff;
+}
+.kl-code-widget.kl-code-drop {
+  outline: 2px dashed var(--akzent);
+  outline-offset: -2px;
 }
 .kl-code-bar .kl-code-delete {
   padding: 2px 6px;

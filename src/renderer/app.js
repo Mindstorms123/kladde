@@ -66,6 +66,7 @@ const view = new PageView($('#blatt'), {
   onMenu: (x, y, items) => openContextMenu(x, y, items),
   onStatus: (text, opts) => status(text, opts),
   onConfirm: (text, ja) => frage(text, ja),
+  onChoose: (text, optionen) => wahl(text, optionen),
 });
 
 // ---------- Status ----------
@@ -95,7 +96,7 @@ function updateSaveState() {
   const dirty = view.isDirty();
   $('#speichern').disabled = !dirty || state.saving || view.readOnly;
   const canEdit = !!state.page && !view.readOnly && !state.saving;
-  document.querySelectorAll('#medien-werkzeuge button, #text-werkzeuge [data-fmt="code"]').forEach((b) => { b.disabled = !canEdit; });
+  document.querySelectorAll('#medien-werkzeuge button, #text-werkzeuge [data-fmt="code"], #code-menue-knopf').forEach((b) => { b.disabled = !canEdit; });
   if (dirty && !state.saving) {
     status('Ungespeicherte Änderungen', { sticky: true });
     scheduleAutosave();
@@ -173,6 +174,23 @@ function frage(text, ja = 'OK') {
   d.returnValue = '';
   d.showModal();
   return new Promise((res) => d.addEventListener('close', () => res(d.returnValue === 'ja'), { once: true }));
+}
+
+/** Frage mit mehreren Antworten (z. B. Ersetzen/Anhängen); liefert den gewählten Wert oder null bei Abbruch. */
+function wahl(text, optionen) {
+  const d = $('#frage');
+  const ja = $('#frage-ja');
+  $('#frage-text').textContent = text;
+  ja.hidden = true;
+  const extra = optionen.map((o) => el('button', { value: `wahl:${o.value}`, class: o.primaer ? 'primaer' : '', text: o.label }));
+  ja.parentElement.append(...extra);
+  d.returnValue = '';
+  d.showModal();
+  return new Promise((res) => d.addEventListener('close', () => {
+    for (const b of extra) b.remove();
+    ja.hidden = false;
+    res(d.returnValue.startsWith('wahl:') ? d.returnValue.slice(5) : null);
+  }, { once: true }));
 }
 
 function chooseTargetSection(titleText, confirmLabel, { excludeSectionId = null } = {}) {
@@ -841,7 +859,18 @@ function showMode(m) {
 document.querySelectorAll('#modus button').forEach((b) => b.addEventListener('click', () => view.setMode(b.dataset.mode)));
 document.querySelectorAll('#text-werkzeuge button').forEach((b) => {
   b.addEventListener('mousedown', (e) => e.preventDefault()); // Auswahl im Text behalten
-  b.addEventListener('click', () => view.format(b.dataset.fmt, b.dataset.value));
+  if (b.dataset.fmt) b.addEventListener('click', () => view.format(b.dataset.fmt, b.dataset.value));
+});
+// „▾“ neben „Code“: leerer Codeblock oder Code aus Datei (Einfügeposition vor dem Menü merken)
+$('#code-menue-knopf').addEventListener('click', (e) => {
+  if (!state.page || view.readOnly || state.saving) return;
+  e.stopPropagation();
+  const target = view.code.captureInsertionTarget();
+  const r = e.currentTarget.getBoundingClientRect();
+  openContextMenu(r.left, r.bottom + 4, [
+    { label: 'Leerer Codeblock (Strg+Umschalt+K)', click: () => view.code.insertCodeBlock({ target }) },
+    { label: 'Code aus Datei …', click: () => view.code.insertFromPicker(target) },
+  ]);
 });
 
 async function pickAndInsert(opts) {

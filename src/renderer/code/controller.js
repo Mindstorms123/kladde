@@ -12,6 +12,18 @@ import {
   parseCodeDataId,
   CODE_P_STYLE,
 } from './logic.js';
+import {
+  CODE_FILE_FILTERS,
+  CODE_IMPORT_HARD_MAX_BYTES,
+  CODE_IMPORT_MAX_CHARS,
+  CODE_IMPORT_MAX_LINES,
+  appendCode,
+  exportFilename,
+  isCodeFilename,
+  limitCode,
+  prepareCodeImport,
+} from './datei.js';
+import { classifyFile } from '../media/logic.js';
 
 const uid = () => crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 const AUTO_PAIRS_KEY = 'klCodeAutoPairs';
@@ -22,6 +34,19 @@ function loadAutoPairsPref() {
 
 function saveAutoPairsPref(val) {
   try { localStorage.setItem(AUTO_PAIRS_KEY, val ? '1' : '0'); } catch { /* ignore */ }
+}
+
+// Dateiname über dem Codeblock: normaler Absatz (übersteht OneNote sicher), per data-id dem Block zugeordnet
+const CAPTION_PREFIX = 'kl-codedatei-';
+const CAPTION_STYLE = "font-family:Consolas,'Courier New',monospace;font-size:9pt;color:#57606a;margin:8px 0 0 0";
+
+function captionFor(tableEl, id) {
+  const prev = tableEl?.previousElementSibling;
+  return prev && prev.tagName === 'P' && prev.getAttribute('data-id') === `${CAPTION_PREFIX}${id}` ? prev : null;
+}
+
+function formatKb(n) {
+  return `${Math.max(1, Math.round(n / 1024)).toLocaleString('de-DE')} KB`;
 }
 
 function extractTextFromInlineNode(node) {
@@ -76,9 +101,11 @@ export function extractCodeFromTable(tableEl) {
 }
 
 export class CodeController {
-  constructor(view, { onStatus = () => {} } = {}) {
+  constructor(view, { onStatus = () => {}, onConfirm = async () => true, onChoose = null } = {}) {
     this.view = view;
     this.onStatus = onStatus;
+    this.onConfirm = onConfirm;
+    this.onChoose = onChoose;
     this.blocks = new Map(); // tableEl -> blockState
     this._autoPairs = loadAutoPairsPref();
     this._onContentInput = (e) => this._handleContentInput(e);
@@ -231,11 +258,18 @@ export class CodeController {
   }
 
   /** Fügt nach dem aktuellen Absatz (oder in einem neuen Textblock) einen Codeblock ein. */
-  insertCodeBlock({ lang = 'auto', code = '', target = null } = {}) {
+  insertCodeBlock({ lang = 'auto', code = '', target = null, fileName = '' } = {}) {
     if (!this.view.page || this.view.readOnly || this.view.saving) return null;
     if (this.view.mode === 'pen') this.view.setMode('text');
 
-    let pos = target || this._findInsertionTarget();
+    let pos = target?.outline ? target : (target && Number.isFinite(target.left) ? null : this._findInsertionTarget());
+    if (!pos && target && Number.isFinite(target.left)) {
+      // Frei auf der Seite abgelegt (Drag & Drop): neuer Textblock an dieser Stelle
+      this.view.addOutline(target.left, target.top);
+      const created = this.view.newOutlines[this.view.newOutlines.length - 1];
+      if (!created) return null;
+      pos = { outline: created.el, afterBlock: created.el.firstElementChild };
+    }
     if (!pos) {
       let top = 120;
       for (const el of this.view.contentEl?.children || []) {
@@ -290,6 +324,7 @@ export class CodeController {
     }
 
     const state = this.mountTable(table);
+    if (state && fileName) this._setCaption(state, fileName);
     this.view._markDirty();
     this.view._fitPage();
     if (state) {
@@ -349,7 +384,33 @@ export class CodeController {
     copyBtn.textContent = 'Kopieren';
     copyBtn.title = 'Code in die Zwischenablage kopieren';
 
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'kl-code-save';
+    saveBtn.textContent = 'Als Datei …';
+    saveBtn.title = 'Code als Datei speichern';
+
     bar.append(langSelect, detectedBadge, spacer, pairsBtn, copyBtn);
+
+    if (!this.view.readOnly) {
+      const fileBtn = document.createElement('button');
+      fileBtn.type = 'button';
+      fileBtn.className = 'kl-code-file';
+      fileBtn.textContent = 'Datei …';
+      fileBtn.title = 'Code aus einer Datei übernehmen (ersetzen oder anhängen) – oder Datei auf den Block ziehen';
+      bar.append(fileBtn);
+      fileBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.importFromPickerIntoBlock(tableEl);
+      });
+    }
+    bar.append(saveBtn);
+    saveBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.exportBlock(tableEl);
+    });
 
     if (!this.view.readOnly) {
       const delBtn = document.createElement('button');
@@ -470,6 +531,35 @@ export class CodeController {
       this.view._markDirty();
       this.view._fitPage();
     };
+
+    // Ganzen Inhalt (z. B. aus einer Datei) setzen – rückgängig machbar wie eine Eingabe
+    state.setContent = (nextCode, nextLang = null) => {
+      if (nextLang) {
+        state.lang = normalizeLanguage(nextLang);
+        langSelect.value = state.lang;
+      }
+      const normalized = normalizeCodeText(nextCode);
+      applyEdit(normalized, normalized.length, normalized.length);
+      textarea.scrollTop = textarea.scrollHeight;
+    };
+
+    // Datei auf den Block ziehen: Ziel hervorheben (das Ablegen selbst läuft über MediaController → takeDroppedFiles)
+    if (!this.view.readOnly) {
+      let depth = 0;
+      widget.addEventListener('dragenter', (e) => {
+        if (!e.dataTransfer?.types?.includes('Files')) return;
+        depth++;
+        widget.classList.add('kl-code-drop');
+      });
+      widget.addEventListener('dragleave', () => {
+        depth = Math.max(0, depth - 1);
+        if (!depth) widget.classList.remove('kl-code-drop');
+      });
+      widget.addEventListener('drop', () => {
+        depth = 0;
+        widget.classList.remove('kl-code-drop');
+      });
+    }
 
     state.undo = () => {
       if (state.historyIdx <= 0) return;
@@ -606,11 +696,236 @@ export class CodeController {
     return state;
   }
 
+  // ---------- Dateien: Import, Drag & Drop, Export ----------
+
+  /** Einfügeposition merken, bevor ein Dateidialog oder Menü den Fokus nimmt. */
+  captureInsertionTarget() {
+    return this._findInsertionTarget();
+  }
+
+  async _pickCodeFile() {
+    const files = await window.kladde?.media?.pickFiles?.({
+      title: 'Code aus Datei', filters: CODE_FILE_FILTERS, multiple: false, maxBytes: CODE_IMPORT_HARD_MAX_BYTES,
+    });
+    return files?.[0] || null;
+  }
+
+  /** Werkzeugleiste „Code aus Datei …“: Datei wählen und als neuen Codeblock an der Cursorposition einfügen. */
+  async insertFromPicker(target = null) {
+    if (!this.view.page || this.view.readOnly || this.view.saving) return null;
+    const pos = target || this.captureInsertionTarget();
+    let file;
+    try {
+      file = await this._pickCodeFile();
+    } catch (e) {
+      this.onStatus(`Datei konnte nicht geöffnet werden: ${e.message}`, { error: true, sticky: true });
+      return null;
+    }
+    if (!file) return null;
+    return this.insertBlockFromFile(file, pos);
+  }
+
+  /** Kopfzeile „Datei …“: Datei wählen und in diesen Block übernehmen. */
+  async importFromPickerIntoBlock(tableEl) {
+    const state = this.blocks.get(tableEl);
+    if (!state || this.view.readOnly || this.view.saving) return false;
+    let file;
+    try {
+      file = await this._pickCodeFile();
+    } catch (e) {
+      this.onStatus(`Datei konnte nicht geöffnet werden: ${e.message}`, { error: true, sticky: true });
+      return false;
+    }
+    if (!file) return false;
+    return this.importFileIntoBlock(tableEl, file);
+  }
+
+  /** Liest eine Datei ({name,data} aus dem Dialog oder File aus Drag & Drop) und prüft Kodierung/Größe. */
+  async _readFileForImport(file) {
+    const name = file?.name || 'datei';
+    const size = file instanceof Blob ? file.size : (file?.size ?? file?.data?.byteLength ?? 0);
+    if (file?.tooLarge || size > CODE_IMPORT_HARD_MAX_BYTES) {
+      this.onStatus(`„${name}“ ist zu groß für einen Codeblock (${formatKb(size)}) – nicht übernommen`, { error: true, sticky: true });
+      return null;
+    }
+    let bytes;
+    try {
+      bytes = file instanceof Blob ? new Uint8Array(await file.arrayBuffer()) : new Uint8Array(file.data);
+    } catch (e) {
+      this.onStatus(`„${name}“ konnte nicht gelesen werden: ${e.message}`, { error: true, sticky: true });
+      return null;
+    }
+    const res = prepareCodeImport(bytes, name);
+    if (!res.ok) {
+      const why = res.reason === 'binary' ? 'ist keine Textdatei (Binärdaten)' : 'ist zu groß für einen Codeblock';
+      this.onStatus(`„${name}“ ${why} – nicht übernommen`, { error: true, sticky: true });
+      return null;
+    }
+    let { code, lines } = res;
+    if (res.tooLarge) {
+      const n = res.limited.lines;
+      const ok = await this.onConfirm(
+        `„${name}“ ist sehr groß (${res.lines.toLocaleString('de-DE')} Zeilen, ${formatKb(res.chars)}). `
+        + `Ein Codeblock fasst höchstens ${CODE_IMPORT_MAX_LINES.toLocaleString('de-DE')} Zeilen bzw. ${formatKb(CODE_IMPORT_MAX_CHARS)}. `
+        + `Nur die ersten ${n.toLocaleString('de-DE')} Zeilen übernehmen?`,
+        `Erste ${n.toLocaleString('de-DE')} Zeilen übernehmen`,
+      );
+      if (!ok) {
+        this.onStatus('Import abgebrochen');
+        return null;
+      }
+      code = res.limited.code;
+      lines = n;
+    }
+    return { name, code, lang: res.lang, lines, encoding: res.encoding, truncated: res.tooLarge };
+  }
+
+  _importStatus(info) {
+    const parts = [languageLabel(info.lang), `${info.lines.toLocaleString('de-DE')} Zeilen`];
+    if (info.encoding !== 'UTF-8') parts.push(info.encoding);
+    if (info.truncated) parts.push('gekürzt');
+    this.onStatus(`„${info.name}“ übernommen (${parts.join(', ')})`);
+  }
+
+  /** Neuen Codeblock aus einer Datei anlegen (Position: {outline, afterBlock} oder frei {left, top}). */
+  async insertBlockFromFile(file, target = null) {
+    const info = await this._readFileForImport(file);
+    if (!info || !this.view.page || this.view.readOnly || this.view.saving) return null;
+    const state = this.insertCodeBlock({ lang: info.lang, code: info.code, target, fileName: info.name });
+    if (state) {
+      state.textarea.setSelectionRange(0, 0);
+      state.textarea.scrollTop = 0;
+      this._importStatus(info);
+    }
+    return state;
+  }
+
+  /** Datei in einen bestehenden Block übernehmen; bei vorhandenem Code: Ersetzen oder Anhängen. */
+  async importFileIntoBlock(tableEl, file) {
+    const state = this.blocks.get(tableEl);
+    if (!state || this.view.readOnly || this.view.saving) return false;
+    const info = await this._readFileForImport(file);
+    if (!info || !this.blocks.has(tableEl) || this.view.saving) return false;
+
+    let mode = 'ersetzen';
+    if (state.code.trim()) {
+      const text = `Der Codeblock enthält bereits Code. Inhalt aus „${info.name}“ ersetzen oder unten anhängen?`;
+      if (this.onChoose) {
+        mode = await this.onChoose(text, [
+          { value: 'anhaengen', label: 'Anhängen' },
+          { value: 'ersetzen', label: 'Ersetzen', primaer: true },
+        ]);
+      } else {
+        mode = (await this.onConfirm(text, 'Ersetzen')) ? 'ersetzen' : null;
+      }
+      if (!mode) {
+        this.onStatus('Import abgebrochen');
+        return false;
+      }
+    }
+
+    if (mode === 'anhaengen') {
+      let next = appendCode(state.code, info.code);
+      let truncated = info.truncated;
+      // Auch zusammen nicht über die Grenze: angehängten Teil kürzen
+      const limited = limitCode(next);
+      if (limited.truncated) {
+        next = limited.code;
+        truncated = true;
+      }
+      const lang = state.lang === 'auto' ? info.lang : null;
+      state.setContent(next, lang);
+      info.truncated = truncated;
+    } else {
+      state.setContent(info.code, info.lang);
+      state.textarea.setSelectionRange(0, 0);
+      state.textarea.scrollTop = 0;
+      this._setCaption(state, info.name);
+    }
+    state.textarea.focus({ preventScroll: true });
+    this.view._markDirty();
+    this.view._fitPage();
+    this._importStatus({ ...info, lang: state.lang });
+    return true;
+  }
+
+  /**
+   * Vom MediaController beim Ablegen aufgerufen: Quelltext-Dateien werden zu Codeblöcken
+   * (auf einem Codeblock abgelegt: Import in diesen Block). Gibt die übrigen Dateien zurück.
+   */
+  takeDroppedFiles(files, e, dropTarget = null) {
+    if (this.view.readOnly || this.view.saving || !files?.length) return files || [];
+    const tableEl = e?.target?.closest?.('table.kl-code-active');
+    const onBlock = tableEl && this.blocks.has(tableEl) ? tableEl : null;
+    const codeFiles = [];
+    const rest = [];
+    for (const f of files) {
+      const name = f?.name || '';
+      // Auf einem Codeblock: alles außer Bildern/PDFs als Text versuchen; sonst nur bekannte Quelltext-Endungen
+      const asCode = onBlock ? classifyFile(name, f?.type) === 'file' : isCodeFilename(name);
+      (asCode ? codeFiles : rest).push(f);
+    }
+    if (!codeFiles.length) return files;
+
+    (async () => {
+      let afterTable = null;
+      let first = codeFiles;
+      if (onBlock) {
+        await this.importFileIntoBlock(onBlock, codeFiles[0]);
+        afterTable = onBlock;
+        first = codeFiles.slice(1);
+      }
+      for (const f of first) {
+        let target = dropTarget;
+        if (afterTable?.isConnected) {
+          const outline = afterTable.closest('.kl-outline');
+          if (outline) target = { outline, afterBlock: afterTable };
+        }
+        const state = await this.insertBlockFromFile(f, target);
+        if (state) afterTable = state.tableEl;
+      }
+    })().catch((err) => this.onStatus(`Import fehlgeschlagen: ${err.message}`, { error: true, sticky: true }));
+    return rest;
+  }
+
+  /** Dateiname als Bildunterschrift über dem Block setzen bzw. aktualisieren. */
+  _setCaption(state, fileName) {
+    const name = String(fileName || '').trim();
+    if (!name || !state?.tableEl?.isConnected) return;
+    let cap = captionFor(state.tableEl, state.id);
+    if (!cap) {
+      cap = document.createElement('p');
+      cap.setAttribute('data-id', `${CAPTION_PREFIX}${state.id}`);
+      state.tableEl.before(cap);
+    }
+    cap.setAttribute('style', CAPTION_STYLE);
+    cap.textContent = name;
+  }
+
+  /** Kopfzeile „Als Datei …“: Code mit passender Endung speichern. */
+  async exportBlock(tableEl) {
+    const state = this.blocks.get(tableEl);
+    if (!state) return false;
+    const cap = captionFor(tableEl, state.id);
+    const lang = state.lang === 'auto' ? (highlightCode(state.code, 'auto').detected || 'plaintext') : state.lang;
+    const defaultName = exportFilename(cap?.textContent, lang);
+    const text = state.code && !state.code.endsWith('\n') ? `${state.code}\n` : state.code;
+    try {
+      const r = await window.kladde?.media?.saveFile?.({ defaultName, data: new TextEncoder().encode(text) });
+      if (r?.saved) this.onStatus(`Gespeichert als „${r.name}“`);
+      return !!r?.saved;
+    } catch (e) {
+      this.onStatus(`Speichern fehlgeschlagen: ${e.message}`, { error: true, sticky: true });
+      return false;
+    }
+  }
+
   _deleteBlock(tableEl) {
     const state = this.blocks.get(tableEl);
     if (state) {
       clearTimeout(state.copyTimer);
       this.blocks.delete(tableEl);
+      captionFor(tableEl, state.id)?.remove();
     }
     const outline = tableEl.closest('.kl-outline');
     tableEl.remove();
