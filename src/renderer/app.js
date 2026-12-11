@@ -139,11 +139,16 @@ function openContextMenu(x, y, items) {
 document.addEventListener('click', (e) => {
   if (!e.target.closest?.('#kontext-menue')) closeContextMenu();
   if (!e.target.closest?.('.suche-box')) hideSearchResults();
+  if (!e.target.closest?.('.formen-box')) setShapesMenuOpen(false);
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeContextMenu();
     hideSearchResults();
+    if (isShapesMenuOpen()) {
+      setShapesMenuOpen(false);
+      e.stopImmediatePropagation?.();
+    }
   }
 });
 
@@ -737,11 +742,32 @@ $('#suche').addEventListener('focus', (e) => {
 });
 
 // ---------- Modus & Werkzeuge ----------
+let recognizeShapes = localStorage.getItem('formenErkennen') === '1';
+let currentPenColor = '#1d2a44';
+
+function isShapesMenuOpen() {
+  return !$('#formen-menue').classList.contains('versteckt');
+}
+
+function setShapesMenuOpen(open) {
+  $('#formen-menue').classList.toggle('versteckt', !open);
+  $('#formen-knopf').setAttribute('aria-expanded', String(Boolean(open)));
+}
+
+function updateShapeRecognitionBtn() {
+  const btn = $('#formen-erkennen');
+  btn.classList.toggle('aktiv', recognizeShapes);
+  btn.setAttribute('aria-pressed', String(recognizeShapes));
+}
+updateShapeRecognitionBtn();
+
 function showMode(m) {
   document.querySelectorAll('#modus button').forEach((b) => b.classList.toggle('aktiv', b.dataset.mode === m));
   $('#text-werkzeuge').classList.toggle('versteckt', m !== 'text');
   $('#medien-werkzeuge').classList.toggle('versteckt', m !== 'text');
   $('#stift-werkzeuge').classList.toggle('versteckt', m !== 'pen');
+  if (m !== 'pen') setShapesMenuOpen(false);
+  view.editInk?.setShapeRecognition(recognizeShapes);
 }
 
 document.querySelectorAll('#modus button').forEach((b) => b.addEventListener('click', () => view.setMode(b.dataset.mode)));
@@ -766,23 +792,51 @@ for (const [id, opts] of [
   btn.addEventListener('click', () => pickAndInsert(opts));
 }
 
+const TOOL_BTN_SELECTOR = '#stift-werkzeuge [data-pen], #stift-werkzeuge [data-marker], #stift-werkzeuge [data-eraser], #stift-werkzeuge [data-lasso], #formen-knopf';
 function selectTool(btn, tool) {
-  document.querySelectorAll('#stift-werkzeuge button').forEach((x) => x.classList.toggle('aktiv', x === btn));
+  document.querySelectorAll(TOOL_BTN_SELECTOR).forEach((x) => x.classList.toggle('aktiv', x === btn));
+  if (tool.kind !== 'shape') {
+    document.querySelectorAll('#formen-menue [data-shape]').forEach((x) => x.classList.remove('aktiv'));
+  }
   view.setTool(tool);
 }
 const width = () => Number($('#breite').value);
 document.querySelectorAll('[data-pen]').forEach((b) => b.addEventListener('click', () => {
+  currentPenColor = b.dataset.pen;
   if (view.hasSelection()) view.recolorSelection(b.dataset.pen);
   selectTool(b, { kind: 'pen', color: b.dataset.pen, width: width() });
 }));
 document.querySelectorAll('[data-marker]').forEach((b) => b.addEventListener('click', () => selectTool(b, { kind: 'highlighter', color: b.dataset.marker, width: width() * 5 })));
 $('[data-eraser]').addEventListener('click', (e) => selectTool(e.currentTarget, { kind: 'eraser' }));
 $('[data-lasso]').addEventListener('click', (e) => selectTool(e.currentTarget, { kind: 'lasso' }));
+$('#formen-knopf').addEventListener('click', (e) => {
+  e.stopPropagation();
+  setShapesMenuOpen(!isShapesMenuOpen());
+});
+document.querySelectorAll('#formen-menue [data-shape]').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('#formen-menue [data-shape]').forEach((x) => x.classList.toggle('aktiv', x === b));
+  selectTool($('#formen-knopf'), { kind: 'shape', shape: b.dataset.shape, color: currentPenColor, width: width() });
+  setShapesMenuOpen(false);
+}));
+$('#formen-erkennen').addEventListener('click', () => {
+  recognizeShapes = !recognizeShapes;
+  localStorage.setItem('formenErkennen', recognizeShapes ? '1' : '0');
+  updateShapeRecognitionBtn();
+  view.editInk?.setShapeRecognition(recognizeShapes);
+});
 $('#breite').addEventListener('change', () => {
   const t = view.tool;
-  if (t.kind === 'pen') view.setTool({ width: width() });
+  if (t.kind === 'pen' || t.kind === 'shape') view.setTool({ width: width() });
   if (t.kind === 'highlighter') view.setTool({ width: width() * 5 });
 });
+
+// Beim Aufziehen einer Form mit der Maus soll autoPen nicht sofort in den Textmodus wechseln
+$('#blatt').addEventListener('pointerdown', (e) => {
+  if (view.autoPen && view.mode === 'pen' && e.pointerType === 'mouse' && e.button === 0 && view.tool?.kind === 'shape') {
+    view.autoPen = false;
+    Promise.resolve().then(() => { view.autoPen = true; });
+  }
+}, true);
 
 $('#undo').addEventListener('click', () => view.undo());
 $('#redo').addEventListener('click', () => view.redo());

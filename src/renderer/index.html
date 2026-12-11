@@ -43,6 +43,60 @@
       <button data-marker="#ffd400" class="farbe marker" style="--c:#ffd400" title="Textmarker gelb"></button>
       <button data-eraser title="Radierer (oder Radier-Ende des Stifts)">Radierer</button>
       <button data-lasso title="Lasso-Auswahl (oder Seitentaste des Stifts)">Lasso</button>
+      <div class="formen-box">
+        <button type="button" id="formen-knopf" aria-haspopup="true" aria-expanded="false" title="Form zeichnen">Formen ▾</button>
+        <div id="formen-menue" class="formen-menue versteckt" role="menu" aria-label="Formen">
+          <button type="button" role="menuitem" data-shape="line" title="Linie">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="20" x2="20" y2="4"/></svg>
+            <span>Linie</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="arrow" title="Pfeil">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="19" x2="19" y2="5"/><polyline points="11,5 19,5 19,13"/></svg>
+            <span>Pfeil</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="double-arrow" title="Doppelpfeil">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="5" y1="19" x2="19" y2="5"/><polyline points="12,5 19,5 19,12"/><polyline points="5,12 5,19 12,19"/></svg>
+            <span>Doppelpfeil</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="rectangle" title="Rechteck">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12"/></svg>
+            <span>Rechteck</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="ellipse" title="Kreis / Ellipse">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>
+            <span>Kreis</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="triangle" title="Dreieck">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,4 20,19 4,19"/></svg>
+            <span>Dreieck</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="right-triangle" title="Rechtwinkliges Dreieck">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="5,4 19,19 5,19"/></svg>
+            <span>Rechtw. 3-Eck</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="diamond" title="Raute">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3 21,12 12,21 3,12"/></svg>
+            <span>Raute</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="pentagon" title="Fünfeck">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3 21,10 17.5,20 6.5,20 3,10"/></svg>
+            <span>Fünfeck</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="hexagon" title="Sechseck">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5"/></svg>
+            <span>Sechseck</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="axes" title="Koordinatenachsen (x/y mit Pfeilen)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/><polyline points="17,9 21,12 17,15"/><line x1="12" y1="21" x2="12" y2="3"/><polyline points="9,7 12,3 15,7"/></svg>
+            <span>Achsen</span>
+          </button>
+          <button type="button" role="menuitem" data-shape="grid" title="Koordinatensystem mit Gitter">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><g opacity="0.38" stroke-width="1"><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="3" y1="7" x2="21" y2="7"/><line x1="3" y1="17" x2="21" y2="17"/></g><line x1="3" y1="12" x2="21" y2="12"/><polyline points="17,9 21,12 17,15"/><line x1="12" y1="21" x2="12" y2="3"/><polyline points="9,7 12,3 15,7"/></svg>
+            <span>Gitter</span>
+          </button>
+        </div>
+      </div>
+      <button type="button" id="formen-erkennen" aria-pressed="false" title="Formen erkennen: Freihand gezeichnete Linien, Dreiecke, Vierecke, Kreise … automatisch glätten">Auto-Form</button>
       <select id="breite" title="Strichbreite">
         <option value="1.4">fein</option>
         <option value="2.2" selected>mittel</option>

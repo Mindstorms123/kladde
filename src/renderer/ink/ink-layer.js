@@ -8,6 +8,7 @@ import {
   selectionBoxCorners,
   translateStroke,
 } from './lasso.js';
+import { buildShapeStrokes, recognizeShape, recognizeTwoStrokeArrow } from './shapes.js';
 
 const MIN_LOGICAL_WIDTH = 2000;
 const MIN_LOGICAL_HEIGHT = 3000;
@@ -16,6 +17,10 @@ const VIEWPORT_BUFFER_CSS = 384;
 const EDGE_MARGIN_CSS = 96;
 const PALM_REJECTION_MS = 600;
 const ERASER_RADIUS_PX = 8;
+const HOLD_SHAPE_MS = 600;
+const HOLD_MOVE_TOLERANCE_PX = 6;
+const TWO_STROKE_ARROW_MS = 5000;
+const MIN_SHAPE_DRAG_PX = 4;
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
@@ -40,11 +45,17 @@ function cloneStroke(stroke) {
   };
   if (stroke.source !== undefined) copy.source = stroke.source;
   if (stroke.groupId !== undefined) copy.groupId = stroke.groupId;
+  if (stroke.shape !== undefined) {
+    copy.shape = typeof globalThis.structuredClone === 'function'
+      ? globalThis.structuredClone(stroke.shape)
+      : JSON.parse(JSON.stringify(stroke.shape));
+  }
   return copy;
 }
 
 function buildCursorCss(tool, overrideKind = null) {
   const kind = overrideKind || tool.kind;
+  if (kind === 'shape') return 'crosshair';
   const size = 32;
   const half = size / 2;
 
@@ -112,9 +123,9 @@ function penLassoHover(e) {
 export class InkLayer {
   /**
    * @param {HTMLElement} host - Page element (position: relative).
-   * @param {{ scroller?: HTMLElement, onChange?: (delta: { added: Array<object>, removed: Array<object>, updated?: Array<object> }) => void, onSelectionChange?: (ids: Array<string>) => void }} [options]
+   * @param {{ scroller?: HTMLElement, onChange?: (delta: { added: Array<object>, removed: Array<object>, updated?: Array<object> }) => void, onSelectionChange?: (ids: Array<string>) => void, recognizeShapes?: boolean }} [options]
    */
-  constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {} } = {}) {
+  constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {}, recognizeShapes = false } = {}) {
     if (!host) throw new Error('InkLayer requires a host element');
 
     this._host = host;
@@ -186,6 +197,7 @@ export class InkLayer {
     // State
     this._enabled = true;
     this._tool = { kind: 'pen', color: '#000000', width: 2.5 };
+    this._recognizeShapes = Boolean(recognizeShapes);
     this._strokes = [];
     this._strokeBoundsCache = new WeakMap();
     this._undoStack = [];
@@ -200,10 +212,13 @@ export class InkLayer {
     this._canvasCssH = 0;
     this._canvasDpr = 0;
 
-    // Active drawing / erasing / lasso state
+    // Active drawing / erasing / lasso / shape state
     this._activePointerId = null;
-    this._activeMode = null; // 'draw' | 'erase' | 'lasso-draw' | 'lasso-move' | 'lasso-scale'
+    this._activeMode = null; // 'draw' | 'erase' | 'lasso-draw' | 'lasso-move' | 'lasso-scale' | 'shape-draw'
     this._activeStroke = null;
+    this._shapeDraft = null;
+    this._holdShapeState = null;
+    this._lastCommittedStrokeTime = -Infinity;
     this._prevPreviewBounds = null;
     this._erasedInGesture = [];
     this._lastErasePos = null;
@@ -257,6 +272,7 @@ export class InkLayer {
     this._onScroll = () => this._handleScroll();
     this._onResize = () => this.redraw();
     this._onKeyDown = (e) => this._handleKeyDown(e);
+    this._onKeyUp = (e) => this._handleKeyUp(e);
 
     pc.addEventListener('pointerdown', this._onPointerDown);
     pc.addEventListener('pointermove', this._onPointerMove);
@@ -269,6 +285,7 @@ export class InkLayer {
     pc.addEventListener('contextmenu', this._onContextMenu);
 
     this._doc.addEventListener?.('keydown', this._onKeyDown, true);
+    this._doc.addEventListener?.('keyup', this._onKeyUp, true);
 
     this._scroller.addEventListener('scroll', this._onScroll, { passive: true });
     if (this._scroller !== this._win) {
@@ -308,17 +325,34 @@ export class InkLayer {
   setTool(tool) {
     if (!tool || typeof tool !== 'object') return;
     const kind =
-      tool.kind === 'highlighter' || tool.kind === 'eraser' || tool.kind === 'pen' || tool.kind === 'lasso'
+      tool.kind === 'highlighter' ||
+      tool.kind === 'eraser' ||
+      tool.kind === 'pen' ||
+      tool.kind === 'lasso' ||
+      tool.kind === 'shape'
         ? tool.kind
         : this._tool.kind;
     const color = typeof tool.color === 'string' && tool.color ? tool.color : this._tool.color;
     const width = Number.isFinite(tool.width) && tool.width > 0 ? tool.width : this._tool.width;
-    this._tool = { kind, color, width };
+    if (kind === 'shape') {
+      const shape = typeof tool.shape === 'string' && tool.shape ? tool.shape : this._tool.shape || 'rectangle';
+      this._tool = { kind, shape, color, width };
+    } else {
+      this._tool = { kind, color, width };
+    }
     this._updateCursor();
   }
 
   getTool() {
     return { ...this._tool };
+  }
+
+  setShapeRecognition(on) {
+    this._recognizeShapes = Boolean(on);
+  }
+
+  getShapeRecognition() {
+    return this._recognizeShapes;
   }
 
   hasSelection() {
@@ -462,6 +496,16 @@ export class InkLayer {
           updated.push(cloneStroke(copy));
         }
       }
+    } else if (entry.type === 'replace') {
+      const addedIds = new Set(entry.addedStrokes.map((s) => s.id));
+      removed = this._strokes.filter((s) => addedIds.has(s.id)).map(cloneStroke);
+      this._strokes = this._strokes.filter((s) => !addedIds.has(s.id));
+      for (const { index, stroke } of entry.removedItems) {
+        const copy = cloneStroke(stroke);
+        const pos = clamp(index, 0, this._strokes.length);
+        this._strokes.splice(pos, 0, copy);
+        added.push(cloneStroke(copy));
+      }
     }
 
     const selectionChanged = this._pruneSelection();
@@ -480,6 +524,8 @@ export class InkLayer {
       type: entry.type,
       strokes: entry.strokes,
       items: entry.items,
+      removedItems: entry.removedItems,
+      addedStrokes: entry.addedStrokes,
       prevToken: this._currentToken,
     });
     this._currentToken = entry.stateToken;
@@ -506,6 +552,15 @@ export class InkLayer {
           this._strokes[i] = copy;
           updated.push(cloneStroke(copy));
         }
+      }
+    } else if (entry.type === 'replace') {
+      const remIds = new Set(entry.removedItems.map((it) => it.stroke.id));
+      removed = this._strokes.filter((s) => remIds.has(s.id)).map(cloneStroke);
+      this._strokes = this._strokes.filter((s) => !remIds.has(s.id));
+      for (const s of entry.addedStrokes) {
+        const copy = cloneStroke(s);
+        this._strokes.push(copy);
+        added.push(cloneStroke(copy));
       }
     }
 
@@ -548,6 +603,7 @@ export class InkLayer {
     pc.removeEventListener('pointerout', this._onPointerLeave);
     pc.removeEventListener('contextmenu', this._onContextMenu);
     this._doc.removeEventListener?.('keydown', this._onKeyDown, true);
+    this._doc.removeEventListener?.('keyup', this._onKeyUp, true);
 
     this._scroller.removeEventListener('scroll', this._onScroll);
     if (this._scroller !== this._win) {
@@ -840,6 +896,8 @@ export class InkLayer {
   _renderPreviewOverlay() {
     if (this._activeMode === 'draw' && this._activeStroke) {
       this._renderFullPreview();
+    } else if (this._activeMode === 'shape-draw' && this._shapeDraft) {
+      this._renderShapePreview();
     } else if (this._activeMode === 'lasso-draw' && this._lassoPoints.length > 0) {
       this._renderLassoPreview();
     } else if (this._dragTransform) {
@@ -848,6 +906,21 @@ export class InkLayer {
       this._renderSelectionOverlay();
     } else {
       this._clearPreviewCanvas();
+    }
+  }
+
+  _renderShapePreview() {
+    const ctx = this._previewCtx;
+    if (!ctx || !this._shapeDraft) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this._previewCanvas.width, this._previewCanvas.height);
+    const strokes = this._shapeDraft.previewStrokes;
+    if (strokes && strokes.length > 0) {
+      drawStrokes(ctx, strokes, {
+        offsetX: this._canvasLeft,
+        offsetY: this._canvasTop,
+        scale: this._canvasDpr,
+      });
     }
   }
 
@@ -1254,6 +1327,14 @@ export class InkLayer {
         }
       }
 
+      if (this._activeTouches.size === 0 && this._activePointerId === null && this._tool.kind === 'shape') {
+        e.preventDefault();
+        const pt = this._eventToPoint(e);
+        this.clearSelection();
+        this._startShapeDraw(pt, e.pointerId, Boolean(e.shiftKey));
+        return;
+      }
+
       this._activeTouches.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
 
       if (this._activeTouches.size === 1) {
@@ -1282,6 +1363,7 @@ export class InkLayer {
     const lassoBtn = !eraseBtn && penLassoHeld(e);
     const isEraser = eraseBtn || (!lassoBtn && this._tool.kind === 'eraser');
     const isLasso = !isEraser && (lassoBtn || this._tool.kind === 'lasso');
+    const isShape = !isEraser && !isLasso && this._tool.kind === 'shape';
     if (!isEraser && !lassoBtn && e.button !== 0 && (e.buttons & 1) === 0) return;
 
     e.preventDefault();
@@ -1298,6 +1380,11 @@ export class InkLayer {
         return;
       }
       this.clearSelection();
+    }
+
+    if (isShape) {
+      this._startShapeDraw(pt, e.pointerId, Boolean(e.shiftKey));
+      return;
     }
 
     this._activePointerId = e.pointerId;
@@ -1338,8 +1425,104 @@ export class InkLayer {
       points: [pt],
       source: 'local',
     };
+    this._startHoldShapeTimer(pt);
     this._growLogicalSizeForPoint(pt.x, pt.y);
     this._renderIncrementalPreview();
+  }
+
+  _startShapeDraw(pt, pointerId, shiftKey) {
+    this._activePointerId = pointerId;
+    try {
+      this._previewCanvas.setPointerCapture(pointerId);
+    } catch {}
+    this._activeMode = 'shape-draw';
+    this._shapeDraft = {
+      shape: this._tool.shape || 'rectangle',
+      startPt: { x: pt.x, y: pt.y },
+      currPt: { x: pt.x, y: pt.y },
+      shiftKey: Boolean(shiftKey),
+      previewStrokes: [],
+    };
+    this._updateShapeDraft(pt, shiftKey);
+  }
+
+  _updateShapeDraft(pt, shiftKey) {
+    const draft = this._shapeDraft;
+    if (!draft) return;
+    if (pt) draft.currPt = { x: pt.x, y: pt.y };
+    if (shiftKey !== undefined) draft.shiftKey = Boolean(shiftKey);
+    const built = buildShapeStrokes(draft.shape, draft.startPt, draft.currPt, {
+      color: this._tool.color || '#1d2a44',
+      width: this._tool.width || 2.2,
+      shift: draft.shiftKey,
+    });
+    draft.previewStrokes = built.map((s) => ({
+      ...s,
+      id: s.id || 'preview',
+      source: 'local',
+    }));
+    let maxX = draft.currPt.x;
+    let maxY = draft.currPt.y;
+    for (const s of draft.previewStrokes) {
+      for (const p of s.points) {
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+    }
+    this._growLogicalSizeForPoint(maxX, maxY);
+    this._renderShapePreview();
+  }
+
+  _clearHoldShapeTimer() {
+    if (this._holdShapeState?.timer) {
+      clearTimeout(this._holdShapeState.timer);
+      this._holdShapeState.timer = null;
+    }
+  }
+
+  _startHoldShapeTimer(pt) {
+    this._clearHoldShapeTimer();
+    const state = {
+      timer: null,
+      anchor: { x: pt.x, y: pt.y },
+      snapped: null,
+      rawPoints: null,
+    };
+    state.timer = setTimeout(() => this._onHoldShapeTimeout(), HOLD_SHAPE_MS);
+    this._holdShapeState = state;
+  }
+
+  _resetHoldShapeTimer(pt) {
+    if (!this._holdShapeState || this._holdShapeState.snapped) return;
+    this._clearHoldShapeTimer();
+    this._holdShapeState.anchor = { x: pt.x, y: pt.y };
+    this._holdShapeState.timer = setTimeout(() => this._onHoldShapeTimeout(), HOLD_SHAPE_MS);
+  }
+
+  _onHoldShapeTimeout() {
+    const hs = this._holdShapeState;
+    if (hs) hs.timer = null;
+    if (this._destroyed || this._activeMode !== 'draw' || !this._activeStroke || !hs || hs.snapped) {
+      return;
+    }
+    const match = recognizeShape(this._activeStroke.points);
+    if (!match) return;
+
+    hs.rawPoints = this._activeStroke.points.map(clonePoint);
+    hs.snapped = match;
+    this._activeStroke.points = match.points.map(clonePoint);
+    this._activeStroke.shape = match.shape;
+
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of this._activeStroke.points) {
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    if (Number.isFinite(maxX)) {
+      this._growLogicalSizeForPoint(maxX, maxY);
+    }
+    this._renderFullPreview();
   }
 
   _handlePointerMove(e) {
@@ -1432,14 +1615,34 @@ export class InkLayer {
       return;
     }
 
+    if (this._activeMode === 'shape-draw' && this._shapeDraft) {
+      const lastEv = events[events.length - 1];
+      const pt = this._eventToPoint(lastEv);
+      this._updateShapeDraft(pt, Boolean(e.shiftKey));
+      return;
+    }
+
     if (this._activeMode === 'draw' && this._activeStroke) {
+      if (this._holdShapeState?.snapped) {
+        return;
+      }
       let maxX = -Infinity;
       let maxY = -Infinity;
+      let lastPt = null;
       for (const ev of events) {
         const pt = this._eventToPoint(ev);
         this._activeStroke.points.push(pt);
+        lastPt = pt;
         if (pt.x > maxX) maxX = pt.x;
         if (pt.y > maxY) maxY = pt.y;
+      }
+      if (
+        lastPt &&
+        this._holdShapeState &&
+        Math.hypot(lastPt.x - this._holdShapeState.anchor.x, lastPt.y - this._holdShapeState.anchor.y) >
+          HOLD_MOVE_TOLERANCE_PX
+      ) {
+        this._resetHoldShapeTimer(lastPt);
       }
       if (Number.isFinite(maxX)) {
         this._growLogicalSizeForPoint(maxX, maxY);
@@ -1569,17 +1772,136 @@ export class InkLayer {
       return;
     }
 
+    if (mode === 'shape-draw') {
+      const draft = this._shapeDraft;
+      this._shapeDraft = null;
+      this._clearPreviewCanvas();
+      if (!isCancel && draft) {
+        const pt = this._eventToPoint(e);
+        const dragDist = Math.hypot(pt.x - draft.startPt.x, pt.y - draft.startPt.y);
+        if (dragDist >= MIN_SHAPE_DRAG_PX) {
+          const built = buildShapeStrokes(draft.shape, draft.startPt, pt, {
+            color: this._tool.color || '#1d2a44',
+            width: this._tool.width || 2.2,
+            shift: Boolean(e.shiftKey ?? draft.shiftKey),
+          });
+          if (built.length > 0) {
+            const committed = built.map((s) => ({
+              ...s,
+              id: globalThis.crypto.randomUUID(),
+              source: 'local',
+            }));
+            const prevToken = this._currentToken;
+            this._currentToken = Symbol('state');
+            for (const s of committed) this._strokes.push(s);
+            this._undoStack.push({
+              type: 'add',
+              strokes: committed.map(cloneStroke),
+              prevToken,
+            });
+            this._redoStack = [];
+            this._recomputeLogicalSize();
+            this._renderMainCanvas();
+            this._onChange({ added: committed.map(cloneStroke), removed: [] });
+          }
+        }
+      }
+      return;
+    }
+
     if (mode === 'draw') {
+      this._clearHoldShapeTimer();
+      const holdState = this._holdShapeState;
+      this._holdShapeState = null;
       const stroke = this._activeStroke;
       this._activeStroke = null;
       this._clearPreviewCanvas();
 
       if (!isCancel && stroke && stroke.points.length > 0) {
+        const now = performance.now();
+        if (holdState?.snapped) {
+          const freehandStroke = cloneStroke({
+            id: stroke.id,
+            kind: stroke.kind,
+            color: stroke.color,
+            width: stroke.width,
+            opacity: stroke.opacity,
+            points: holdState.rawPoints,
+            source: stroke.source,
+          });
+          this._commitRecognizedShape(freehandStroke, cloneStroke(stroke), now);
+          return;
+        }
+
         const pt = this._eventToPoint(e);
         const last = stroke.points[stroke.points.length - 1];
         if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.5) {
           stroke.points.push(pt);
           this._growLogicalSizeForPoint(pt.x, pt.y);
+        }
+
+        if (this._recognizeShapes) {
+          const match = recognizeShape(stroke.points);
+          if (match) {
+            const freehandStroke = cloneStroke(stroke);
+            const shapeStroke = cloneStroke({
+              ...stroke,
+              points: match.points.map(clonePoint),
+              shape: match.shape,
+            });
+            this._commitRecognizedShape(freehandStroke, shapeStroke, now);
+            return;
+          }
+
+          // Optional 2-stroke arrow: line + V-tip drawn shortly after
+          const prevStroke = this._strokes[this._strokes.length - 1];
+          if (
+            prevStroke &&
+            now - this._lastCommittedStrokeTime <= TWO_STROKE_ARROW_MS &&
+            prevStroke.kind === stroke.kind &&
+            prevStroke.color === stroke.color
+          ) {
+            const twoArrow = recognizeTwoStrokeArrow(prevStroke, stroke.points);
+            if (twoArrow) {
+              const prevIdx = this._strokes.length - 1;
+              const prevCopy = cloneStroke(prevStroke);
+              const tipCopy = cloneStroke(stroke);
+              const arrowStroke = cloneStroke({
+                id: prevStroke.id,
+                kind: prevStroke.kind,
+                color: prevStroke.color,
+                width: prevStroke.width,
+                opacity: prevStroke.opacity,
+                points: twoArrow.points.map(clonePoint),
+                shape: twoArrow.shape,
+                source: 'local',
+              });
+              const t0 = this._currentToken;
+              const tMid = Symbol('state');
+              this._currentToken = Symbol('state');
+              this._strokes.splice(prevIdx, 1, arrowStroke);
+              this._undoStack.push({
+                type: 'add',
+                strokes: [cloneStroke(tipCopy)],
+                prevToken: t0,
+              });
+              this._undoStack.push({
+                type: 'replace',
+                removedItems: [
+                  { index: prevIdx, stroke: prevCopy },
+                  { index: prevIdx + 1, stroke: tipCopy },
+                ],
+                addedStrokes: [cloneStroke(arrowStroke)],
+                prevToken: tMid,
+              });
+              this._redoStack = [];
+              this._lastCommittedStrokeTime = now;
+              this._recomputeLogicalSize();
+              this._renderMainCanvas();
+              this._onChange({ added: [cloneStroke(arrowStroke)], removed: [prevCopy] });
+              return;
+            }
+          }
         }
 
         const prevToken = this._currentToken;
@@ -1591,11 +1913,36 @@ export class InkLayer {
           prevToken,
         });
         this._redoStack = [];
+        this._lastCommittedStrokeTime = now;
         this._recomputeLogicalSize();
         this._renderMainCanvas();
         this._onChange({ added: [cloneStroke(stroke)], removed: [] });
       }
     }
+  }
+
+  _commitRecognizedShape(freehandStroke, shapeStroke, now) {
+    const idx = this._strokes.length;
+    const t0 = this._currentToken;
+    const tMid = Symbol('state');
+    this._currentToken = Symbol('state');
+    this._strokes.push(shapeStroke);
+    this._undoStack.push({
+      type: 'add',
+      strokes: [cloneStroke(freehandStroke)],
+      prevToken: t0,
+    });
+    this._undoStack.push({
+      type: 'replace',
+      removedItems: [{ index: idx, stroke: cloneStroke(freehandStroke) }],
+      addedStrokes: [cloneStroke(shapeStroke)],
+      prevToken: tMid,
+    });
+    this._redoStack = [];
+    this._lastCommittedStrokeTime = now;
+    this._recomputeLogicalSize();
+    this._renderMainCanvas();
+    this._onChange({ added: [cloneStroke(shapeStroke)], removed: [] });
   }
 
   _cancelActiveInteractions(commitErase = false) {
@@ -1623,6 +1970,9 @@ export class InkLayer {
     }
 
     const hadDragTransform = Boolean(this._dragTransform);
+    this._clearHoldShapeTimer();
+    this._holdShapeState = null;
+    this._shapeDraft = null;
     this._activePointerId = null;
     this._activeMode = null;
     this._activeStroke = null;
@@ -1756,7 +2106,8 @@ export class InkLayer {
       if (
         this._activeMode === 'lasso-draw' ||
         this._activeMode === 'lasso-move' ||
-        this._activeMode === 'lasso-scale'
+        this._activeMode === 'lasso-scale' ||
+        this._activeMode === 'shape-draw'
       ) {
         this._cancelActiveInteractions();
         e.preventDefault();
@@ -1768,6 +2119,11 @@ export class InkLayer {
         e.preventDefault();
         e.stopPropagation?.();
       }
+      return;
+    }
+
+    if (key === 'Shift' && this._activeMode === 'shape-draw' && this._shapeDraft) {
+      this._updateShapeDraft(null, true);
       return;
     }
 
@@ -1817,6 +2173,13 @@ export class InkLayer {
         this._nudgeSelection(0, step);
         e.preventDefault();
       }
+    }
+  }
+
+  _handleKeyUp(e) {
+    if (this._destroyed || !this._enabled) return;
+    if (e.key === 'Shift' && this._activeMode === 'shape-draw' && this._shapeDraft) {
+      this._updateShapeDraft(null, false);
     }
   }
 

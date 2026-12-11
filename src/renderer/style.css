@@ -49,13 +49,15 @@ button.gefahr { background: var(--gefahr); color: #fff; }
   padding: 6px 12px;
   border-bottom: 1px solid var(--linie);
   background: var(--papier);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
 }
+.leiste > :not(.suche-box):not(.rechts) { flex-shrink: 0; }
 .marke { font-weight: 700; letter-spacing: .02em; color: var(--tinte-2); margin-right: 6px; }
 .gruppe { display: flex; gap: 2px; align-items: center; padding-right: 10px; border-right: 1px solid var(--linie); }
 .gruppe.versteckt { display: none; }
-.rechts { margin-left: auto; display: flex; gap: 6px; align-items: center; min-width: 0; flex: 1 1 0; justify-content: flex-end; }
-.status { color: var(--grau); font-size: 13px; min-width: 7.5em; flex: 0 1 auto; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rechts { margin-left: auto; display: flex; gap: 6px; align-items: center; min-width: 0; flex: 0 1 auto; justify-content: flex-end; }
+.status { color: var(--grau); font-size: 13px; min-width: 0; flex: 0 1 auto; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rechts > :not(.status) { flex: none; }
 .status.fehler { color: var(--gefahr); }
 #speichern:not(:disabled) { background: var(--akzent); color: #fff; }
@@ -63,7 +65,7 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .warteschlange.versteckt { display: none; }
 
 /* Globale Suche */
-.suche-box { position: relative; min-width: 150px; flex: 0 1 260px; }
+.suche-box { position: relative; min-width: 90px; flex: 1 1 220px; max-width: 300px; }
 #suche { width: 100%; border: 1px solid var(--linie); border-radius: 6px; padding: 5px 9px; background: var(--blatt); min-height: 32px; }
 .suche-ergebnisse {
   position: absolute; top: calc(100% + 4px); left: 0; width: 420px; max-width: 85vw; max-height: 60vh;
@@ -84,6 +86,25 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .farbe.marker::before { border-radius: 3px; width: 10px; height: 18px; }
 .farbe.aktiv { background: var(--papier-2); border-color: var(--tinte); color: inherit; }
 select { border: 1px solid var(--linie); border-radius: 6px; background: var(--blatt); padding: 4px 6px; min-height: 32px; }
+
+/* Formen-Menü & Schalter */
+.formen-box { position: relative; }
+.formen-menue {
+  position: absolute; top: calc(100% + 4px); left: 0; width: 276px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 6px;
+  background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); z-index: 50;
+}
+.formen-menue.versteckt { display: none; }
+.formen-menue button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  padding: 6px 4px; min-height: 54px; border-radius: 6px; font-size: 11px; line-height: 1.15;
+}
+.formen-menue button svg {
+  width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+#formen-erkennen.aktiv { background: var(--akzent); color: #fff; }
 
 /* Spalten */
 .spalten { display: grid; grid-template-columns: 250px 260px 1fr; min-height: 0; }

@@ -513,3 +513,262 @@ test('InkLayer: touch drags selection when not palm rejected, keyboard shortcuts
 
   layer.destroy();
 });
+
+test('InkLayer: shape tool (pen, mouse, touch, Shift 1:1, Esc cancel, Taste B lasso, eraser)', () => {
+  const { host, scroller, doc } = createMockDom();
+  const layer = new InkLayer(host, { scroller });
+  const preview = host.children.filter((c) => c.tagName === 'CANVAS')[1];
+
+  layer.setTool({ kind: 'shape', shape: 'rectangle', color: '#2f5fd0', width: 2.2 });
+  assert.deepEqual(layer.getTool(), { kind: 'shape', shape: 'rectangle', color: '#2f5fd0', width: 2.2 });
+
+  // Draw rectangle with pen + Shift (1:1 square)
+  preview.dispatch('pointerdown', {
+    pointerId: 1,
+    pointerType: 'pen',
+    button: 0,
+    buttons: 1,
+    clientX: 100,
+    clientY: 100,
+    shiftKey: true,
+  });
+  preview.dispatch('pointermove', {
+    pointerId: 1,
+    pointerType: 'pen',
+    buttons: 1,
+    clientX: 240,
+    clientY: 160,
+    shiftKey: true,
+  });
+  preview.dispatch('pointerup', {
+    pointerId: 1,
+    pointerType: 'pen',
+    button: 0,
+    buttons: 0,
+    clientX: 240,
+    clientY: 160,
+    shiftKey: true,
+  });
+
+  assert.equal(layer.getStrokes().length, 1);
+  assert.equal(layer.getStrokes()[0].shape?.type, 'square');
+  assert.equal(layer.getStrokes()[0].color, '#2f5fd0');
+  // Tool stays active after drawing
+  assert.equal(layer.getTool().kind, 'shape');
+  assert.equal(layer.getTool().shape, 'rectangle');
+
+  // Escape cancels an in-progress shape drag without adding a stroke
+  preview.dispatch('pointerdown', {
+    pointerId: 2,
+    pointerType: 'mouse',
+    button: 0,
+    buttons: 1,
+    clientX: 300,
+    clientY: 300,
+  });
+  preview.dispatch('pointermove', {
+    pointerId: 2,
+    pointerType: 'mouse',
+    buttons: 1,
+    clientX: 400,
+    clientY: 380,
+  });
+  assert.equal(doc.dispatchKeyDown({ key: 'Escape' }), true);
+  preview.dispatch('pointerup', {
+    pointerId: 2,
+    pointerType: 'mouse',
+    button: 0,
+    buttons: 0,
+    clientX: 400,
+    clientY: 380,
+  });
+  assert.equal(layer.getStrokes().length, 1);
+
+  // Touch drag draws shape when not palm rejected (advance past palm rejection window via new layer)
+  const { host: host2, scroller: scroller2 } = createMockDom();
+  const layer2 = new InkLayer(host2, { scroller: scroller2 });
+  const preview2 = host2.children.filter((c) => c.tagName === 'CANVAS')[1];
+  layer2.setTool({ kind: 'shape', shape: 'ellipse', color: '#c8322d', width: 2.2 });
+  preview2.dispatch('pointerdown', { pointerId: 20, pointerType: 'touch', clientX: 50, clientY: 50 });
+  preview2.dispatch('pointermove', { pointerId: 20, pointerType: 'touch', clientX: 150, clientY: 130 });
+  preview2.dispatch('pointerup', { pointerId: 20, pointerType: 'touch', clientX: 150, clientY: 130 });
+  assert.equal(layer2.getStrokes().length, 1);
+  assert.equal(layer2.getStrokes()[0].shape?.type, 'ellipse');
+  layer2.destroy();
+
+  // Taste B (buttons 2) still triggers lasso while shape tool is active
+  preview.dispatch('pointerdown', {
+    pointerId: 3,
+    pointerType: 'pen',
+    button: 2,
+    buttons: 2,
+    clientX: 80,
+    clientY: 80,
+  });
+  preview.dispatch('pointermove', { pointerId: 3, pointerType: 'pen', buttons: 2, clientX: 260, clientY: 80 });
+  preview.dispatch('pointermove', { pointerId: 3, pointerType: 'pen', buttons: 2, clientX: 260, clientY: 260 });
+  preview.dispatch('pointermove', { pointerId: 3, pointerType: 'pen', buttons: 2, clientX: 80, clientY: 260 });
+  preview.dispatch('pointerup', { pointerId: 3, pointerType: 'pen', button: 2, buttons: 0, clientX: 80, clientY: 260 });
+  assert.equal(layer.getSelection().length, 1);
+
+  layer.clearSelection();
+  // Pen eraser (buttons 32 / button 5) still erases while shape tool is active
+  preview.dispatch('pointerdown', {
+    pointerId: 4,
+    pointerType: 'pen',
+    button: 5,
+    buttons: 32,
+    clientX: 100,
+    clientY: 100,
+  });
+  preview.dispatch('pointerup', {
+    pointerId: 4,
+    pointerType: 'pen',
+    button: 5,
+    buttons: 0,
+    clientX: 100,
+    clientY: 100,
+  });
+  assert.equal(layer.getStrokes().length, 0);
+
+  layer.destroy();
+});
+
+test('InkLayer: freehand shape recognition, undo restores freehand, two-stroke arrow, and hold-to-shape', async () => {
+  const { host, scroller } = createMockDom();
+  const layer = new InkLayer(host, { scroller, recognizeShapes: true });
+  const preview = host.children.filter((c) => c.tagName === 'CANVAS')[1];
+  assert.equal(layer.getShapeRecognition(), true);
+
+  // Draw a freehand circle
+  layer.setTool({ kind: 'pen', color: '#2e8b57', width: 3 });
+  const cx = 250;
+  const cy = 250;
+  const r = 60;
+  const pts = Array.from({ length: 37 }, (_, i) => {
+    const a = (i / 36) * Math.PI * 2;
+    return { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a), pressure: 0.8 };
+  });
+  preview.dispatch('pointerdown', {
+    pointerId: 1,
+    pointerType: 'pen',
+    button: 0,
+    buttons: 1,
+    clientX: pts[0].x,
+    clientY: pts[0].y,
+    pressure: pts[0].pressure,
+  });
+  for (let i = 1; i < pts.length - 1; i++) {
+    preview.dispatch('pointermove', {
+      pointerId: 1,
+      pointerType: 'pen',
+      buttons: 1,
+      clientX: pts[i].x,
+      clientY: pts[i].y,
+      pressure: pts[i].pressure,
+    });
+  }
+  preview.dispatch('pointerup', {
+    pointerId: 1,
+    pointerType: 'pen',
+    button: 0,
+    buttons: 0,
+    clientX: pts[pts.length - 1].x,
+    clientY: pts[pts.length - 1].y,
+    pressure: 0.8,
+  });
+
+  assert.equal(layer.getStrokes().length, 1);
+  const circleStroke = layer.getStrokes()[0];
+  assert.equal(circleStroke.shape?.type, 'circle');
+  assert.equal(circleStroke.color, '#2e8b57');
+  assert.equal(circleStroke.width, 3);
+  assert.equal(circleStroke.points[0].p, 0.5);
+
+  // First undo brings back freehand stroke; second undo removes it
+  assert.equal(layer.undo(), true);
+  assert.equal(layer.getStrokes().length, 1);
+  assert.equal(layer.getStrokes()[0].shape, undefined);
+  assert.equal(layer.getStrokes()[0].points[0].p, 0.8);
+  assert.equal(layer.undo(), true);
+  assert.equal(layer.getStrokes().length, 0);
+  assert.equal(layer.isDirty(), false);
+
+  // Redo twice brings circle back
+  assert.equal(layer.redo(), true);
+  assert.equal(layer.redo(), true);
+  assert.equal(layer.getStrokes()[0].shape?.type, 'circle');
+
+  // Hold-to-shape works even with recognizeShapes = false
+  layer.setShapeRecognition(false);
+  preview.dispatch('pointerdown', {
+    pointerId: 2,
+    pointerType: 'pen',
+    button: 0,
+    buttons: 1,
+    clientX: 400,
+    clientY: 100,
+    pressure: 0.7,
+  });
+  preview.dispatch('pointermove', {
+    pointerId: 2,
+    pointerType: 'pen',
+    buttons: 1,
+    clientX: 540,
+    clientY: 100,
+    pressure: 0.7,
+  });
+  await new Promise((res) => setTimeout(res, 650));
+  preview.dispatch('pointerup', {
+    pointerId: 2,
+    pointerType: 'pen',
+    button: 0,
+    buttons: 0,
+    clientX: 540,
+    clientY: 100,
+    pressure: 0.7,
+  });
+
+  assert.equal(layer.getStrokes().length, 2);
+  assert.equal(layer.getStrokes()[1].shape?.type, 'line');
+  // Undo brings back the freehand line
+  assert.equal(layer.undo(), true);
+  assert.equal(layer.getStrokes()[1].shape, undefined);
+
+  // Two-stroke arrow: line + V-tip drawn shortly after with recognizeShapes = true
+  layer.setShapeRecognition(true);
+  preview.dispatch('pointerdown', {
+    pointerId: 3,
+    pointerType: 'pen',
+    button: 0,
+    buttons: 1,
+    clientX: 525,
+    clientY: 85,
+  });
+  preview.dispatch('pointermove', {
+    pointerId: 3,
+    pointerType: 'pen',
+    buttons: 1,
+    clientX: 540,
+    clientY: 100,
+  });
+  preview.dispatch('pointermove', {
+    pointerId: 3,
+    pointerType: 'pen',
+    buttons: 1,
+    clientX: 525,
+    clientY: 115,
+  });
+  preview.dispatch('pointerup', {
+    pointerId: 3,
+    pointerType: 'pen',
+    button: 0,
+    buttons: 0,
+    clientX: 525,
+    clientY: 115,
+  });
+  assert.equal(layer.getStrokes().length, 2);
+  assert.equal(layer.getStrokes()[1].shape?.type, 'arrow');
+
+  layer.destroy();
+});
