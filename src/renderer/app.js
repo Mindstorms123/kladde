@@ -1,6 +1,9 @@
 // Kladde – Oberfläche
 import { loadRemoteInk } from './ink-sync/load.js';
-import { mergeInkSources } from './ink-sync/commands.js';
+import { mergeInkSources, findInkAttachment } from './ink-sync/commands.js';
+import { createPaperMenu } from './paper/menu.js';
+import { resolvePaper } from './paper/model.js';
+import { samePaper } from './paper/patterns.js';
 import { PageView, buildConflictCopyPayload } from './page-view.js';
 import { diffHtmlDocuments } from './patch.js';
 
@@ -377,10 +380,12 @@ async function openPage(p, { keepScroll = false, quiet = false } = {}) {
     if (!r.queued) {
       const remote = await loadRemoteInk(r.baseHtml || r.data?.html || '');
       if (token !== openToken) return;
-      if (remote) {
-        ink = mergeInkSources({ remoteInk: remote, localInk, pageHtml: r.data?.html || '' });
-        k.ink.save(p.id, ink).catch(() => {});
-      }
+      if (remote) ink = mergeInkSources({ remoteInk: remote, localInk, pageHtml: r.data?.html || '' });
+      // Papier: Anhang kladde-ink.json ist maßgeblich; fehlt er, wurde das Papier anderswo entfernt
+      const attachmentFound = findInkAttachment(r.baseHtml || r.data?.html || '').found;
+      const paper = resolvePaper({ remoteInk: remote, attachmentFound, localInk });
+      if (!samePaper(paper, ink?.paper)) ink = { ...ink, paper };
+      if (remote || !samePaper(paper, localInk?.paper)) k.ink.save(p.id, ink).catch(() => {});
     }
     if (r.offline) state.offline = true;
     view.show(p, r.data, ink, {
@@ -396,6 +401,7 @@ async function openPage(p, { keepScroll = false, quiet = false } = {}) {
     else if (!quiet) status('');
     renderPages();
     updateSaveState();
+    paperMenu.refresh();
   } catch (e) { fehler(e, 'Seite laden'); }
 }
 
@@ -580,6 +586,9 @@ async function newPage() {
     state.pages.push(p);
     renderPages();
     await openPage(p);
+    // Standard-Papier für neue Seiten (wird mit dem nächsten Speichern als Anhang übertragen)
+    const defPaper = paperMenu.defaultPaper();
+    if (defPaper && state.page?.id === p.id) { view.setPaper(defPaper); paperMenu.refresh(); }
     view.titleInput.select();
   } catch (e) { fehler(e, 'Neue Seite'); }
 }
@@ -591,7 +600,7 @@ async function deletePage(p) {
     await k.onenote.deletePage(p.id);
     state.pages = state.pages.filter((x) => x.id !== p.id);
     state.queuedIds.delete(p.id);
-    if (state.page?.id === p.id) { state.page = null; view.clear(); updateSaveState(); }
+    if (state.page?.id === p.id) { state.page = null; view.clear(); updateSaveState(); paperMenu.refresh(); }
     renderPages();
     status('Seite gelöscht');
   } catch (e) { fehler(e, 'Löschen'); }
@@ -933,6 +942,16 @@ $('#breite').addEventListener('change', () => {
 
 
 for (const b of [$('#undo'), $('#redo')]) b.addEventListener('mousedown', (e) => e.preventDefault());
+
+// Papier (Linien/Kästchen) – Einstellung je Seite, gespeichert im Vektor-Anhang kladde-ink.json
+const paperMenu = createPaperMenu({
+  button: $('#papier-knopf'),
+  menu: $('#papier-menue'),
+  getPaper: () => view.getPaper(),
+  setPaper: (p) => view.setPaper(p),
+  canEdit: () => !!state.page && !!view.page && !view.readOnly,
+  storage: localStorage,
+});
 $('#undo').addEventListener('click', () => view.undo());
 $('#redo').addEventListener('click', () => view.redo());
 $('#speichern').addEventListener('click', () => save());

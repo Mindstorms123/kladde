@@ -55,6 +55,7 @@ export function findInkAttachment(html) {
  * - append in #kl-inkdata-box, falls Box existiert aber <object> fehlt
  * - replace auf #kl-ink-data (oder generierte id), falls <object> bereits existiert
  * - replace mit "" (Löschen), falls keine Strichgruppen mehr vorhanden sind
+ * `hasGroups` heißt hier „Anhang hat Inhalt“ – auch eine reine Papier-Einstellung ohne Striche zählt.
  */
 export function buildInkAttachmentCommands({
   existing,
@@ -110,5 +111,9 @@ export function mergeInkSources({ remoteInk, localInk, pageHtml }) {
       groups[gid] = g;
     }
   }
+  // Papier: Anhang maßgeblich, wenn er das Feld trägt; sonst (ältere Kladde schrieb ihn) lokaler Stand
+  const has = (o) => !!o && Object.prototype.hasOwnProperty.call(o, 'paper');
+  if (has(remoteInk)) return { groups, paper: remoteInk.paper ?? null };
+  if (has(localInk)) return { groups, paper: localInk.paper ?? null };
   return { groups };
 }
