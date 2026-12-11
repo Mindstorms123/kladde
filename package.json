@@ -1,0 +1,34 @@
+{
+  "name": "kladde",
+  "productName": "Kladde",
+  "version": "0.1.0",
+  "description": "Linux-Client für OneNote-Notizbücher über Microsoft Graph, mit Stiftunterstützung",
+  "main": "src/main/main.js",
+  "type": "module",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "Mindstorms123",
+  "homepage": "https://github.com/Mindstorms123/kladde",
+  "scripts": {
+    "start": "electron . --ozone-platform-hint=auto",
+    "start:x11": "electron . --ozone-platform=x11",
+    "test": "node --test test/",
+    "dist": "electron-builder --linux AppImage rpm deb",
+    "demo": "KLADDE_DEMO=1 electron .",
+    "flatpak": "bash scripts/pakete/flatpak.sh"
+  },
+  "dependencies": {
+    "@azure/msal-node": "^5.2.4"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "desktopName": "kladde.desktop",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mindstorms123/kladde.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Mindstorms123/kladde/issues"
+  }
+}

@@ -1,0 +1,66 @@
+appId: io.github.mindstorms123.Kladde
+productName: Kladde
+
+directories:
+  buildResources: build
+  output: dist
+
+# Nur Laufzeitdateien und Produktiv-Abhängigkeiten (node_modules werden von
+# electron-builder automatisch auf dependencies aus package.json gefiltert).
+files:
+  - src/**/*
+  - package.json
+  - build/icons/512x512.png
+
+asar: true
+
+toolsets:
+  # Statische AppImage-Laufzeit (Runtime 20251108): startet unter Fedora 44 direkt
+  # mit fuse3 ohne das veraltete libfuse2 (fuse-libs).
+  appimage: "1.0.3"
+
+linux:
+  executableName: kladde
+  icon: build/icons
+  category: Office;TextEditor;
+  synopsis: Notizbücher aus OneNote unter Linux – mit Stift
+  description: >-
+    Linux-Client für OneNote-Notizbücher über Microsoft Graph, mit
+    Unterstützung für aktive Eingabestifte und Grafiktabletts.
+  maintainer: Mindstorms123 <144943256+Mindstorms123@users.noreply.github.com>
+  vendor: Kladde
+  # Wayland automatisch nutzen, falls verfügbar (Fallback auf X11/XWayland)
+  executableArgs:
+    - --ozone-platform-hint=auto
+  desktop:
+    entry:
+      Name: Kladde
+      Comment: Notizbücher aus OneNote unter Linux – mit Stift
+      StartupWMClass: Kladde
+  target:
+    - target: AppImage
+      arch:
+        - x64
+        # - arm64  # optional für ARM64-Systeme
+    - target: rpm
+      arch:
+        - x64
+        # - arm64
+    - target: deb
+      arch:
+        - x64
+        # - arm64
+
+rpm:
+  packageCategory: Applications/Productivity
+  depends:
+    - libsecret
+  fpm:
+    - build/io.github.mindstorms123.Kladde.metainfo.xml=/usr/share/metainfo/io.github.mindstorms123.Kladde.metainfo.xml
+
+deb:
+  packageCategory: editors
+  depends:
+    - libsecret-1-0
+  fpm:
+    - build/io.github.mindstorms123.Kladde.metainfo.xml=/usr/share/metainfo/io.github.mindstorms123.Kladde.metainfo.xml

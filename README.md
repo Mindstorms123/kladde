@@ -1,0 +1,54 @@
+# Kladde
+
+Linux-Client für OneNote-Notizbücher über Microsoft Graph – mit Stiftunterstützung (Druck, Radier-Ende, Handballen-Erkennung).
+Kein Microsoft-Produkt; nutzt die offizielle Graph-Schnittstelle mit deiner eigenen App-Registrierung.
+
+## Starten
+
+```sh
+npm install
+npm start          # normal (Wayland, falls verfügbar)
+npm run demo       # Demo-Modus mit Beispiel-Notizbuch, ohne Konto (PATCH-Befehle → ~/.config/Kladde-Demo/demo-patch.log)
+npm test           # Tests (Änderungsbefehle, InkML, Stift-Geometrie)
+npm run dist       # AppImage, RPM, DEB nach dist/
+```
+
+Installation je Distribution: [docs/INSTALLATION.md](docs/INSTALLATION.md).
+
+## Einrichtung (einmalig)
+
+1. [entra.microsoft.com](https://entra.microsoft.com) › App-Registrierungen › Neue Registrierung, Name „Kladde“,
+   Kontotyp „beliebiges Organisationsverzeichnis und persönliche Microsoft-Konten“.
+2. Umleitungs-URI: Plattform „Öffentlicher Client/nativ (mobil und Desktop)“, `http://localhost`.
+3. Anwendungs-ID (Client-ID) in Kladde eintragen → Anmeldung im Browser.
+
+Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt verschlüsselt im Schlüsselbund (libsecret/KWallet).
+
+## Was geht – und was (noch) nicht
+
+| | |
+|---|---|
+| ✅ | Notizbücher, Abschnittsgruppen, Abschnitte, Seiten (mit Unterseiten-Ebenen) |
+| ✅ | Seiten lesen mit Text, Listen, Tabellen, Bildern, Aufgaben-Kästchen; offline lesen aus dem Zwischenspeicher |
+| ✅ | Text bearbeiten (fett, kursiv, Überschriften, Listen, Aufgaben), neue Textblöcke per Klick, Titel ändern |
+| ✅ | Neue Seiten anlegen, Seiten löschen (Rechtsklick in der Seitenliste) |
+| ✅ | Stift: Druck, Farben, Textmarker, Radierer/Radier-Ende, Rückgängig; Finger scrollt |
+| ✅ | Handschrift aus OneNote wird angezeigt (InkML), sofern Graph sie liefert |
+| ⚠️ | Neue Handschrift wird als **Bild** in OneNote gespeichert – Graph kann keine echte Tinte schreiben. In Kladde bleibt sie als Vektor bearbeitbar (lokal gespeichert). |
+| ⚠️ | OneNote-Handschrift kann in Kladde nicht gelöscht/geändert werden |
+| ❌ | Offline bearbeiten (Änderungen nur online speicherbar) |
+| ❌ | Anhänge öffnen, Volltextsuche über alle Seiten, Seiten verschieben |
+
+## Aufbau
+
+- `src/main/` – Hauptprozess: Anmeldung (MSAL, PKCE über localhost), Graph-Zugriff mit Drosselungs-Wiederholung, Zwischenspeicher, `kladde-res://` für Bilder
+- `src/renderer/` – Oberfläche; `page-view.js` (Seite anzeigen/bearbeiten), `patch.js` (Änderungen → Graph-PATCH-Befehle), `ink/` (Stift-Modul)
+- `build/`, `flatpak/`, `electron-builder.yml` – Pakete
+
+## Lizenz
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md) – Quellcode frei einsehbar, nutzen, ändern und weitergeben für **nicht-kommerzielle** Zwecke
+(privat, Studium, Schule, Forschung, gemeinnützige Organisationen). Kommerzielle Nutzung ist nicht erlaubt.
+Damit ist Kladde „source-available“, aber nicht Open Source im Sinne der OSI.
+
+„OneNote“ und „Microsoft“ sind Marken der Microsoft Corporation. Kladde steht in keiner Verbindung zu Microsoft.

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Kladde
+Comment=Notizbücher aus OneNote unter Linux – mit Stift
+Exec=kladde %U
+Icon=io.github.mindstorms123.Kladde
+Terminal=false
+Categories=Office;TextEditor;
+StartupWMClass=Kladde
+StartupNotify=true

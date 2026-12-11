@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'">
+  <title>Kladde — Stift-Demo</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #f5f6f8;
+      color: #1f2328;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: #ffffff;
+      border-bottom: 1px solid #d0d7de;
+      z-index: 100;
+      user-select: none;
+    }
+    .toolbar .sep {
+      width: 1px;
+      height: 22px;
+      background: #d0d7de;
+      margin: 0 2px;
+    }
+    .toolbar button {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      background: #f6f8fa;
+      color: #1f2328;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .toolbar button:hover:not(:disabled) {
+      background: #eaeef2;
+    }
+    .toolbar button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .toolbar button.active {
+      background: #ddf4ff;
+      border-color: #0969da;
+      color: #0550ae;
+      font-weight: 600;
+    }
+    .swatch {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1px solid rgba(0, 0, 0, 0.25);
+      display: inline-block;
+    }
+    .toolbar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+    }
+    .scroller {
+      flex: 1;
+      overflow: auto;
+      position: relative;
+      background: #eef1f5;
+    }
+    .page-host {
+      position: relative;
+      min-width: 2000px;
+      min-height: 3000px;
+      background-color: #ffffff;
+      background-image:
+        linear-gradient(to right, rgba(9, 105, 218, 0.06) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(9, 105, 218, 0.06) 1px, transparent 1px);
+      background-size: 28px 28px;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    }
+    .dummy-text {
+      padding: 48px 56px;
+      max-width: 780px;
+      line-height: 1.65;
+      font-size: 16px;
+    }
+    .dummy-text h1 {
+      margin-top: 0;
+      font-size: 26px;
+    }
+    .dummy-text p[contenteditable] {
+      padding: 6px 8px;
+      border-radius: 4px;
+      outline: none;
+    }
+    .dummy-text p[contenteditable]:focus {
+      background: #f6f8fa;
+      box-shadow: inset 0 0 0 1px #0969da;
+    }
+    .export-panel {
+      display: none;
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      max-width: 480px;
+      max-height: 45vh;
+      overflow: auto;
+      background: #ffffff;
+      border: 1px solid #d0d7de;
+      border-radius: 8px;
+      padding: 12px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+      z-index: 200;
+    }
+    .export-panel.open {
+      display: block;
+    }
+    .export-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .export-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .export-card {
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      padding: 6px;
+      background: #f6f8fa;
+      text-align: center;
+      font-size: 11px;
+    }
+    .export-card img {
+      display: block;
+      max-width: 180px;
+      max-height: 140px;
+      background: repeating-conic-gradient(#e9ecef 0% 25%, #ffffff 0% 50%) 50% / 12px 12px;
+      border-radius: 4px;
+      margin-bottom: 4px;
+    }
+    .status {
+      margin-left: auto;
+      font-size: 12px;
+      color: #57606a;
+    }
+  </style>
+</head>
+<body>
+  <header class="toolbar">
+    <button type="button" data-tool="pen-black" class="active">
+      <span class="swatch" style="background:#000000"></span>Stift Schwarz
+    </button>
+    <button type="button" data-tool="pen-blue">
+      <span class="swatch" style="background:#1a5fb4"></span>Stift Blau
+    </button>
+    <button type="button" data-tool="pen-red">
+      <span class="swatch" style="background:#c01c28"></span>Stift Rot
+    </button>
+    <button type="button" data-tool="highlighter">
+      <span class="swatch" style="background:#ffe600"></span>Marker Gelb
+    </button>
+    <button type="button" data-tool="eraser">Radierer</button>
+
+    <span class="sep"></span>
+
+    <label>
+      Breite
+      <input id="width-input" type="range" min="1" max="24" step="0.5" value="2.5">
+      <span id="width-value">2.5 px</span>
+    </label>
+
+    <span class="sep"></span>
+
+    <button type="button" id="btn-undo" disabled>Rückgängig</button>
+    <button type="button" id="btn-redo" disabled>Wiederholen</button>
+
+    <span class="sep"></span>
+
+    <label>
+      <input id="toggle-text-edit" type="checkbox">
+      Text bearbeiten
+    </label>
+
+    <button type="button" id="btn-inkml">InkML laden</button>
+    <button type="button" id="btn-export">Als PNG exportieren</button>
+
+    <span class="status" id="status-text">0 Striche</span>
+  </header>
+
+  <main class="scroller" id="scroller">
+    <div class="page-host" id="page-host">
+      <article class="dummy-text">
+        <h1>Besprechungsnotizen — Projekt Kladde</h1>
+        <p contenteditable="true">
+          Dies ist editierbarer Blindtext unter der Stiftebene. Wenn der Schalter
+          „Text bearbeiten“ aktiv ist, erhält die Zeichenebene pointer-events: none,
+          sodass Text markiert und bearbeitet werden kann, während alle Striche sichtbar bleiben.
+        </p>
+        <p contenteditable="true">
+          Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor
+          incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud
+          exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
+        </p>
+        <p contenteditable="true">
+          Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu
+          fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in
+          culpa qui officia deserunt mollit anim id est laborum.
+        </p>
+      </article>
+    </div>
+  </main>
+
+  <aside class="export-panel" id="export-panel">
+    <div class="export-header">
+      <span>Exportierte Gruppen (PNG)</span>
+      <button type="button" id="btn-close-export">Schließen</button>
+    </div>
+    <div class="export-grid" id="export-grid"></div>
+  </aside>
+
+  <script type="module" src="./demo.js"></script>
+</body>
+</html>

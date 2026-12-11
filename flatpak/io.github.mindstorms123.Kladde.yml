@@ -1,0 +1,85 @@
+app-id: io.github.mindstorms123.Kladde
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+base: org.electronjs.Electron2.BaseApp
+base-version: '25.08'
+command: kladde
+separate-locales: false
+
+finish-args:
+  # Native Wayland-Ausgabe (inkl. Stiftdruck und -neigung über Wayland-Tablet-Protokoll)
+  - --socket=wayland
+  # Fallback auf X11/XWayland, wenn kein Wayland-Compositor aktiv ist oder --ozone-platform=x11 genutzt wird
+  - --socket=fallback-x11
+  # Gemeinsamer Speicher (MIT-SHM) für Chromium/Electron-Rendering
+  - --share=ipc
+  # Hardware-Grafikbeschleunigung (DRI/GPU) für Chromium
+  - --device=dri
+  # Netzwerkzugriff für Microsoft-OAuth-Anmeldung und Microsoft Graph API (OneNote)
+  - --share=network
+  # Secret-Service-Schlüsselbund (GNOME Keyring / Electron safeStorage)
+  - --talk-name=org.freedesktop.secrets
+  # KWallet 6 unter KDE Plasma 6
+  - --talk-name=org.kde.kwalletd6
+  # KWallet 5 unter KDE Plasma 5
+  - --talk-name=org.kde.kwalletd5
+  # Zugriff auf den Downloads-Ordner zum Speichern/Exportieren von Dateien
+  - --filesystem=xdg-download
+  # Hinweis zu --device=all:
+  # Wird bewusst NICHT gesetzt. Unter Wayland leitet der Compositor Stiftereignisse
+  # (inkl. Druck und Neigung) direkt an Chromium weiter; unter X11 über XInput2.
+  # Direkter Zugriff auf /dev/input/* ist daher nicht erforderlich.
+
+modules:
+  - name: kladde
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/main
+      - cp -a app/. /app/main/
+      - install -Dm755 kladde-wrapper.sh /app/bin/kladde
+      - install -Dm644 io.github.mindstorms123.Kladde.desktop /app/share/applications/io.github.mindstorms123.Kladde.desktop
+      - install -Dm644 io.github.mindstorms123.Kladde.metainfo.xml /app/share/metainfo/io.github.mindstorms123.Kladde.metainfo.xml
+      - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/io.github.mindstorms123.Kladde.svg
+      - |
+        for size in 16 24 32 48 64 128 256 512; do
+          install -Dm644 "icons/${size}x${size}.png" \
+            "/app/share/icons/hicolor/${size}x${size}/apps/io.github.mindstorms123.Kladde.png"
+        done
+    sources:
+      # Nutzt das bereits von electron-builder erzeugte entpackte Verzeichnis (kein Offline-npm nötig)
+      - type: dir
+        path: ../dist/linux-unpacked
+        dest: app
+      - type: file
+        path: kladde-wrapper.sh
+      - type: file
+        path: ../build/io.github.mindstorms123.Kladde.desktop
+      - type: file
+        path: ../build/io.github.mindstorms123.Kladde.metainfo.xml
+      - type: file
+        path: ../build/icon.svg
+      - type: file
+        path: ../build/icons/16x16.png
+        dest: icons
+      - type: file
+        path: ../build/icons/24x24.png
+        dest: icons
+      - type: file
+        path: ../build/icons/32x32.png
+        dest: icons
+      - type: file
+        path: ../build/icons/48x48.png
+        dest: icons
+      - type: file
+        path: ../build/icons/64x64.png
+        dest: icons
+      - type: file
+        path: ../build/icons/128x128.png
+        dest: icons
+      - type: file
+        path: ../build/icons/256x256.png
+        dest: icons
+      - type: file
+        path: ../build/icons/512x512.png
+        dest: icons
