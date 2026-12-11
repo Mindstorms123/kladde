@@ -12,6 +12,8 @@ import {
 import { MediaController } from './media/controller.js';
 import { collectReferencedParts, isBackgroundDataId, isMediaBoxDataId } from './media/logic.js';
 import { CodeController } from './code/controller.js';
+import { HtmlEmbedController } from './html-embed/controller.js';
+import { isHtmlBoxDataId } from './html-embed/logic.js';
 import { PaperLayer } from './paper/layer.js';
 import { normalizePaper, samePaper } from './paper/patterns.js';
 import { needsInkAttachmentUpdate, attachmentHasContent } from './paper/model.js';
@@ -117,7 +119,7 @@ function cleanExportNode(el) {
   const c = exportDoc.importNode(el, true);
   const walk = (n) => {
     if (n.nodeType !== 1) return;
-    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox', 'kl-bg', 'kl-inkdata', 'kl-code-active']) n.classList.remove(cls);
+    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox', 'kl-bg', 'kl-inkdata', 'kl-code-active', 'kl-htmlbox']) n.classList.remove(cls);
     if (!n.getAttribute('class')) n.removeAttribute('class');
     n.removeAttribute('contenteditable');
     n.removeAttribute('data-kl-hidden');
@@ -169,10 +171,12 @@ export class PageView {
     this._hasOfflineInk = false;
     this.media = new MediaController(this, { onStatus, onConfirm, onMenu });
     this.code = new CodeController(this, { onStatus });
+    this.html = new HtmlEmbedController(this, { onStatus, onConfirm });
     document.execCommand('defaultParagraphSeparator', false, 'p');
   }
 
   clear() {
+    this.html?.clear(); // vor dem Leeren: Live-Rahmen werden für ein Neuladen derselben Seite geparkt
     this.code?.clear();
     this.media?.clear();
     this.baseInk?.destroy();
@@ -278,7 +282,7 @@ export class PageView {
         const target = el.getAttribute('id') || (dataId ? `#${dataId}` : null);
         if (!target) continue;
         el.classList.add('kl-outline');
-        if (isMediaBoxDataId(dataId)) {
+        if (isMediaBoxDataId(dataId) || isHtmlBoxDataId(dataId)) {
           // Kladde-Medienbox; kl-bg-… = Hintergrund (hinter Text und Tinte, nicht auswählbar)
           el.classList.add('kl-mediabox');
           if (isBackgroundDataId(dataId)) el.classList.add('kl-bg');
@@ -295,6 +299,7 @@ export class PageView {
     this.newMediaBoxes = [];
     this.media.attach(page, contentEl);
     this.code.attach(page, contentEl);
+    this.html.attach(page, contentEl);
 
     contentEl.addEventListener('beforeinput', (e) => { if (this.saving) e.preventDefault(); });
     contentEl.addEventListener('input', () => this._markDirty());
@@ -561,6 +566,7 @@ export class PageView {
 
   /** Befehle und Bilddaten zum Speichern zusammenstellen. */
   async buildSave() {
+    await this.html?.ready(); // Vorschaubilder eingebetteter HTML-Dateien
     const textCommands = [];
     const inkCommands = [];
     const binaries = [];

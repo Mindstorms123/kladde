@@ -847,13 +847,15 @@ document.querySelectorAll('#text-werkzeuge button').forEach((b) => {
 async function pickAndInsert(opts) {
   if (!state.page || view.readOnly || state.saving) return;
   const target = view.media.captureCaretTarget();
-  const files = await k.media.pickFiles(opts);
-  if (files?.length) await view.media.insertFiles(files, target);
+  const { plainAttachment = false, ...pickOpts } = opts;
+  const files = await k.media.pickFiles(pickOpts);
+  if (files?.length) await view.media.insertFiles(files, target, { plainAttachment });
 }
 for (const [id, opts] of [
   ['#einfuegen-bild', { title: 'Bild einfügen', filters: [{ name: 'Bilder', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'] }], multiple: true }],
   ['#einfuegen-pdf', { title: 'PDF einfügen', filters: [{ name: 'PDF-Dokumente', extensions: ['pdf'] }], multiple: true }],
-  ['#einfuegen-datei', { title: 'Datei als Anhang einfügen', filters: [{ name: 'Alle Dateien', extensions: ['*'] }], multiple: true }],
+  ['#einfuegen-datei', { title: 'Datei als Anhang einfügen', filters: [{ name: 'Alle Dateien', extensions: ['*'] }], multiple: true, plainAttachment: true }],
+  ['#einfuegen-html', { title: 'HTML-Datei einbetten', filters: [{ name: 'HTML-Dateien', extensions: ['html', 'htm', 'xhtml'] }], multiple: true }],
 ]) {
   const btn = $(id);
   btn.addEventListener('mousedown', (e) => e.preventDefault());

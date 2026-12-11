@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; img-src 'self' kladde-res: data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' kladde-res: data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; img-src 'self' kladde-res: data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' kladde-res: data: blob:; font-src 'self'; frame-src kladde-html:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Kladde</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -34,6 +34,7 @@
       <button id="einfuegen-bild" title="Bild einfügen" disabled>Bild</button>
       <button id="einfuegen-pdf" title="PDF als Ausdruck und Anhang einfügen" disabled>PDF</button>
       <button id="einfuegen-datei" title="Datei als Anhang einfügen" disabled>Datei</button>
+      <button id="einfuegen-html" title="HTML-Datei interaktiv einbetten (in OneNote: Vorschaubild + Anhang)" disabled>HTML</button>
     </div>
 
     <div class="gruppe versteckt" id="stift-werkzeuge" aria-label="Stift">

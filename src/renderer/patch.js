@@ -191,7 +191,8 @@ export function diffHtmlDocuments(baseHtml, currentHtml, parseHtml = (h) => new 
     if (el.tagName !== 'DIV') continue;
     const dataId = el.getAttribute('data-id') || '';
     if (dataId.startsWith('kl-inkbox-')) continue;
-    if (dataId.startsWith('kl-text-')) {
+    // Neue Textblöcke und neue (noch ohne generierte id) Medien-/HTML-Boxen → anhängen
+    if (dataId.startsWith('kl-text-') || (!el.getAttribute('id') && /^kl-(?:mediabox|bg|html)-/.test(dataId))) {
       newOutlines.push(el);
       continue;
     }

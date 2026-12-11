@@ -1,5 +1,5 @@
 // Kladde – Hauptprozess
-import { app, BrowserWindow, ipcMain, protocol, shell, Menu, dialog } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, session, shell, Menu, dialog } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getConfig, setConfig } from './config.js';
@@ -11,6 +11,8 @@ import * as store from './store.js';
 import { sanitizeFilename } from './filename.js';
 import { searchIndexEntries, mergeSearchResults } from './search-logic.js';
 import { isModifiedConflict, formatConflictTitle } from './queue-logic.js';
+import * as htmlEmbed from './html-embed/index.js';
+import { HTML_SCHEME, createThrottle } from './html-embed/logic.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER = path.join(here, '..', 'renderer');
@@ -31,6 +33,7 @@ if (!app.requestSingleInstanceLock()) {
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'kladde-res', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  htmlEmbed.privilegedScheme,
 ]);
 
 let win = null;
@@ -68,6 +71,9 @@ function createWindow() {
           const out = await win.webContents.executeJavaScript(fs.readFileSync(process.env.KLADDE_SHOT_JS, 'utf8'));
           console.log('[shot-js]', JSON.stringify(out));
         } catch (e) { console.log('[shot-js] Fehler', e.message); }
+        // Unterrahmen (z. B. eingebettetes HTML): Ursprung und Prozess zur Kontrolle der Isolation
+        const frames = win.webContents.mainFrame.framesInSubtree.filter((f) => f !== win.webContents.mainFrame);
+        if (frames.length) console.log('[shot-frames]', JSON.stringify(frames.map((f) => ({ url: f.url.slice(0, 40), origin: f.origin, pid: f.osProcessId, mainPid: win.webContents.mainFrame.osProcessId }))));
       }
       const img = await win.webContents.capturePage();
       fs.writeFileSync(process.env.KLADDE_SHOT, img.toPNG());
@@ -83,9 +89,18 @@ function createWindow() {
     }
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    openExternal(url);
+    openExternalThrottled(url);
     return { action: 'deny' };
   });
+  // Unterrahmen (eingebettete HTML-Dateien): nur kladde-html:// bzw. about:, sonst gedrosselt extern öffnen
+  win.webContents.on('will-frame-navigate', (e) => {
+    if (e.isMainFrame) return;
+    const url = String(e.url || '');
+    if (url.startsWith(`${HTML_SCHEME}:`) || /^about:(blank|srcdoc)$/.test(url)) return;
+    e.preventDefault();
+    openExternalThrottled(url);
+  });
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
   win.webContents.on('context-menu', (_e, params) => {
     const items = [];
     for (const s of params.dictionarySuggestions.slice(0, 5)) {
@@ -111,6 +126,12 @@ function openExternal(url) {
     const u = new URL(url);
     if (['http:', 'https:', 'mailto:', 'onenote:'].includes(u.protocol)) shell.openExternal(url);
   } catch { /* ungültig */ }
+}
+
+// Popups/Navigationen aus Seiteninhalt und eingebettetem HTML: höchstens ein externer Aufruf je Sekunde, 5 je Minute
+const externalThrottle = createThrottle(1000);
+function openExternalThrottled(url) {
+  if (externalThrottle()) openExternal(url);
 }
 
 // Fehler so zurückgeben, dass der Renderer sie unterscheiden kann
@@ -173,7 +194,7 @@ async function loadResourceCached(resId) {
 const MIME_BY_EXT = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
   '.webp': 'image/webp', '.bmp': 'image/bmp', '.svg': 'image/svg+xml', '.avif': 'image/avif',
-  '.pdf': 'application/pdf', '.zip': 'application/zip', '.txt': 'text/plain', '.csv': 'text/csv',
+  '.pdf': 'application/pdf', '.html': 'text/html', '.htm': 'text/html', '.zip': 'application/zip', '.txt': 'text/plain', '.csv': 'text/csv',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
@@ -401,6 +422,14 @@ function registerIpc() {
     const targetSection = sectionId || q?.sectionId;
     if (!targetSection) throw new Error('Zielabschnitt für die Offline-Kopie fehlt');
     const title = copyTitle || formatConflictTitle(q?.title || '');
+    // Offline eingefügte Medien/HTML-Dateien (src/data="name:…") aus der Warteschlange mitschicken
+    if (q?.binaryMeta?.length) {
+      const have = new Set((binaries || []).map((b) => b.name));
+      const used = new Set([...String(copyHtml || '').matchAll(/\b(?:src|data)="name:([A-Za-z0-9_-]+)"/g)].map((m) => m[1]));
+      for (const b of store.readQueueBinaries(pageId, q.binaryMeta)) {
+        if (used.has(b.name) && !have.has(b.name)) binaries = [...binaries, b];
+      }
+    }
     const newPage = await graph.createPageWithContent(targetSection, title, copyHtml, binaries);
     store.writeJSON('stift', newPage.id, inkAfter);
     store.writeJSON('stift', pageId, q?.baseInk || { groups: {} });
@@ -466,6 +495,19 @@ function registerIpc() {
     return { saved: true, name: path.basename(res.filePath) };
   }));
 
+  // Eingebettete HTML-Dateien (kladde-html://)
+  ipcMain.handle('html:register', wrap(async (bytes, opts = {}) => htmlEmbed.register(bytes, { network: !!opts?.network })));
+  ipcMain.handle('html:release', wrap(async (tokens) => htmlEmbed.release(tokens)));
+  ipcMain.handle('html:preview', wrap(async (token, width, height) => htmlEmbed.renderPreview(token, width, height)));
+  ipcMain.handle('html:openWindow', wrap(async (token, opts = {}) => htmlEmbed.openWindow(token, {
+    title: String(opts?.title || 'HTML').slice(0, 120),
+    width: opts?.width,
+    height: opts?.height,
+    parent: win,
+    icon: path.join(here, '..', '..', 'build', 'icons', '512x512.png'),
+    openExternal: openExternalThrottled,
+  })));
+
   ipcMain.handle('app:openExternal', wrap(async (url) => openExternal(url)));
   ipcMain.handle('app:info', wrap(async () => ({
     version: app.getVersion(),
@@ -482,7 +524,18 @@ function registerIpc() {
   }
 }
 
+// Eingebettetes HTML (undurchsichtiger Ursprung „null“ bzw. kladde-html:) bekommt keine Berechtigungen
+function denyEmbedPermissions() {
+  const ses = session.defaultSession;
+  const isEmbed = (url, origin) => String(url || '').startsWith(`${HTML_SCHEME}:`)
+    || String(origin || '').startsWith(`${HTML_SCHEME}:`) || origin === 'null';
+  ses.setPermissionRequestHandler((_wc, _perm, cb, details) => cb(!isEmbed(details?.requestingUrl, details?.requestingOrigin)));
+  ses.setPermissionCheckHandler((_wc, _perm, origin, details) => !isEmbed(details?.requestingUrl, origin));
+}
+
 function registerProtocol() {
+  htmlEmbed.setup(protocol);
+  denyEmbedPermissions();
   // kladde-res://r/<resourceId>  → Bild/Datei aus Graph (mit Token), zwischengespeichert
   protocol.handle('kladde-res', async (req) => {
     const u = new URL(req.url);
