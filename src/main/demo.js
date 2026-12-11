@@ -54,16 +54,56 @@ const inkml = {
 </inkml:traceGroup></inkml:ink>`,
 };
 
+const leer = '<html><head><title>Neu</title></head><body data-absolute-enabled="true"><div id="div:{neu}{1}" style="position:absolute;left:48px;top:120px;width:624px"><p id="p:{neu}{2}"></p></div></body></html>';
+
+// --- PATCH wie OneNote anwenden (vereinfacht, reicht für die Beispielseiten) ---
+let nextId = 1000;
+const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function withIds(content) {
+  // OneNote vergibt neuen Elementen generierte IDs
+  return content.replace(/<(p|h[1-6]|li|ul|ol|table|div|img)\b(?![^>]*\sid=)/g, (m, tag) => `<${tag} id="${tag}:{demo}{${nextId++}}"`);
+}
+function findElement(doc, target) {
+  let re;
+  if (target.startsWith('#')) {
+    const dataId = reEsc(target.slice(1));
+    re = new RegExp(`<img[^>]*data-id="${dataId}"[^>]*/?>|<(\\w+)[^>]*data-id="${dataId}"[^>]*>[\\s\\S]*?</\\1>`);
+  } else {
+    re = new RegExp(`<img[^>]*\\sid="${reEsc(target)}"[^>]*/?>|<(\\w+)[^>]*\\sid="${reEsc(target)}"[^>]*>[\\s\\S]*?</\\1>`);
+  }
+  const m = re.exec(doc);
+  return m ? { start: m.index, end: m.index + m[0].length, text: m[0] } : null;
+}
+function applyPatch(doc, commands, binaries) {
+  const data = new Map(binaries.map((b) => [b.name, `data:${b.type};base64,${Buffer.from(b.data).toString('base64')}`]));
+  for (const c of commands) {
+    let content = withIds(String(c.content || '').replace(/src="name:([A-Za-z0-9_-]+)"/g, (m, n) => (data.has(n) ? `src="${data.get(n)}"` : m)));
+    if (c.target === 'title') { doc = doc.replace(/<title>[\s\S]*?<\/title>/, `<title>${content}</title>`); continue; }
+    if (c.target === 'body' && c.action === 'append') { doc = doc.replace('</body>', `${content}</body>`); continue; }
+    const el = findElement(doc, c.target);
+    if (!el) { console.log('[demo] Ziel nicht gefunden:', c.target); continue; }
+    if (c.action === 'replace') doc = doc.slice(0, el.start) + content + doc.slice(el.end);
+    else if (c.action === 'insert') doc = c.position === 'before' ? doc.slice(0, el.start) + content + doc.slice(el.start) : doc.slice(0, el.end) + content + doc.slice(el.end);
+    else if (c.action === 'append') {
+      const close = el.text.lastIndexOf('</');
+      const at = el.start + close;
+      doc = doc.slice(0, at) + content + doc.slice(at);
+    }
+  }
+  return doc;
+}
+
 const logFile = () => path.join(app.getPath('userData'), 'demo-patch.log');
 
 export const api = {
   tree: async () => tree,
   pages: async (sectionId) => pages[sectionId] || [],
-  pageContent: async (pageId) => ({ html: html[pageId] || '<html><head><title>Neu</title></head><body data-absolute-enabled="true"></body></html>', inkml: inkml[pageId] || '' }),
+  pageContent: async (pageId) => ({ html: html[pageId] || leer, inkml: inkml[pageId] || '' }),
   patchPage: async (pageId, commands, binaries = []) => {
     const line = JSON.stringify({ at: new Date().toISOString(), pageId, commands, binaries: binaries.map((b) => ({ name: b.name, type: b.type, bytes: b.data.length })) }, null, 1);
     fs.appendFileSync(logFile(), `${line}\n`);
     console.log('[demo] PATCH', line);
+    html[pageId] = applyPatch(html[pageId] || leer, commands, binaries);
   },
   createPage: async (sectionId, title) => {
     const id = `p${Date.now()}`;

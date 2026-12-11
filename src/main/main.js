@@ -15,6 +15,7 @@ const RENDERER = path.join(here, '..', 'renderer');
 app.setName('Kladde');
 const graph = demo.enabled ? demo.api : realGraph;
 if (demo.enabled) app.setPath('userData', path.join(app.getPath('appData'), 'Kladde-Demo'));
+if (process.env.KLADDE_USERDATA) app.setPath('userData', process.env.KLADDE_USERDATA); // für Tests parallel zu einer laufenden Kladde
 
 // X11 erzwingen (Fallback für Stiftdruck): Electron muss dafür mit dem Schalter neu starten.
 if (getConfig().forceX11 && !process.argv.includes('--ozone-platform=x11')) {
@@ -50,7 +51,10 @@ function createWindow() {
     },
   });
   win.webContents.session.setSpellCheckerLanguages(['de-DE', 'en-US']);
-  win.loadFile(path.join(RENDERER, 'index.html'));
+  win.loadFile(path.join(RENDERER, 'index.html'), process.env.KLADDE_STIFT_DIAGNOSE ? { hash: 'stiftdiagnose' } : undefined);
+  if (process.env.KLADDE_STIFT_DIAGNOSE) {
+    win.webContents.on('console-message', (e) => { if (e.message.startsWith('[stift]')) console.log(e.message); });
+  }
   // Testhilfe: KLADDE_SHOT=<datei.png> [KLADDE_SHOT_JS=<datei.js>] → Skript ausführen, Bildschirmfoto, beenden
   if (process.env.KLADDE_SHOT) {
     win.webContents.on('console-message', (e) => console.log(`[renderer:${e.level}] ${e.message}`));

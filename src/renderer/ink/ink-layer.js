@@ -76,6 +76,17 @@ function rectsOverlap(a, b) {
  * Interactive ink canvas overlay supporting pen, mouse, touch scroll + palm rejection,
  * eraser gestures, undo/redo, and high-DPI / large-page viewport tiling.
  */
+// Radieren mit dem Stift: Radier-Ende (buttons 32 / button 5) oder Seitentaste(n),
+// die unter Linux je nach Treiber als rechte (2) oder mittlere (4) Taste ankommen. Maus bleibt unberührt.
+const PEN_ERASE_BUTTONS = 32 | 2 | 4;
+function penEraseHeld(e) {
+  if (e.pointerType !== 'pen') return (e.buttons & 32) !== 0;
+  return (e.buttons & PEN_ERASE_BUTTONS) !== 0 || e.button === 5 || e.button === 2 || e.button === 1;
+}
+function penEraseHover(e) {
+  return e.pointerType === 'pen' ? (e.buttons & PEN_ERASE_BUTTONS) !== 0 : (e.buttons & 32) !== 0;
+}
+
 export class InkLayer {
   /**
    * @param {HTMLElement} host - Page element (position: relative).
@@ -201,8 +212,9 @@ export class InkLayer {
     this._onPointerCancel = (e) => this._handlePointerUpOrCancel(e, true);
     this._onPointerEnter = (e) => this._handlePenProximity(e, true);
     this._onPointerLeave = (e) => this._handlePenProximity(e, false);
+    // Seitentaste des Stifts löst sonst ein Kontextmenü aus
     this._onContextMenu = (e) => {
-      if (this._activeMode) e.preventDefault();
+      if (this._activeMode || performance.now() - this._lastPenTime < 800) e.preventDefault();
     };
     this._onScroll = () => this._handleScroll();
     this._onResize = () => this.redraw();
@@ -688,7 +700,7 @@ export class InkLayer {
     this._penInProximity = entering;
     if (entering) {
       this._stopTouchScrolling();
-      const eraseBtn = (e.buttons & 32) !== 0;
+      const eraseBtn = penEraseHover(e);
       if (eraseBtn !== this._hoverEraserActive) {
         this._hoverEraserActive = eraseBtn;
         this._updateCursor();
@@ -795,7 +807,7 @@ export class InkLayer {
     if (this._activePointerId !== null) return;
 
     const isEraser =
-      this._tool.kind === 'eraser' || (e.buttons & 32) !== 0 || e.button === 5;
+      this._tool.kind === 'eraser' || penEraseHeld(e);
     if (!isEraser && e.button !== 0 && (e.buttons & 1) === 0) return;
 
     e.preventDefault();
@@ -838,7 +850,7 @@ export class InkLayer {
       this._lastPenTime = performance.now();
       this._penInProximity = true;
       this._stopTouchScrolling();
-      const eraseBtn = (e.buttons & 32) !== 0;
+      const eraseBtn = penEraseHover(e);
       if (eraseBtn !== this._hoverEraserActive && this._activeMode !== 'erase') {
         this._hoverEraserActive = eraseBtn;
         this._updateCursor();
@@ -909,7 +921,7 @@ export class InkLayer {
     if (e.pointerType === 'pen') {
       this._lastPenTime = performance.now();
       if (isCancel) this._penInProximity = false;
-      const eraseBtn = !isCancel && (e.buttons & 32) !== 0;
+      const eraseBtn = !isCancel && penEraseHover(e);
       if (eraseBtn !== this._hoverEraserActive) {
         this._hoverEraserActive = eraseBtn;
         this._updateCursor();

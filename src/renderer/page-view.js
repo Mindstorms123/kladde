@@ -138,6 +138,7 @@ export class PageView {
     titleInput.value = title;
     titleInput.placeholder = 'Ohne Titel';
     titleInput.readOnly = readOnly;
+    titleInput.addEventListener('beforeinput', (e) => { if (this.saving) e.preventDefault(); });
     titleInput.addEventListener('input', () => this._markDirty());
     const date = doc.querySelector('meta[name="created"]')?.getAttribute('content');
     const dateEl = document.createElement('div');
@@ -173,6 +174,7 @@ export class PageView {
     }
     this.newOutlines = [];
 
+    contentEl.addEventListener('beforeinput', (e) => { if (this.saving) e.preventDefault(); });
     contentEl.addEventListener('input', () => this._markDirty());
     contentEl.addEventListener('click', (e) => this._onContentClick(e));
     contentEl.addEventListener('change', () => this._markDirty());
@@ -202,6 +204,7 @@ export class PageView {
     this.editInk = new InkLayer(page, { scroller: this.scroller, onChange: () => this._markDirty() });
     this.editInk.setStrokes(strokes);
     this.editInk.markSaved();
+    this._inkPending = false;
     this.editInk.setTool(this.tool);
     this.setMode(this.mode);
   }
@@ -225,7 +228,7 @@ export class PageView {
   }
 
   isDirty() {
-    return !!this.page && (this._dirtyText || !!this.editInk?.isDirty());
+    return !!this.page && (this._dirtyText || this._inkDirty());
   }
 
   setMode(mode) {
@@ -336,44 +339,133 @@ export class PageView {
       commands.push(newOutlineCommand({ dataId: o.dataId, left: o.left, top: o.top, width: o.el.offsetWidth || 600, html }));
     }
 
-    // Zeichnungen
+    const textChanged = commands.length > 0;
+
+    // Zeichnungen: bestehende Gruppen aktualisieren, neue Striche möglichst an eine passende Gruppe anhängen
+    // (das Bild kann nur nach rechts/unten wachsen, weil das positionierte div nicht verschoben werden kann)
     const groupsAfter = {};
-    if (this.editInk.isDirty()) {
+    const savedIds = new Set();
+    if (this._inkDirty()) {
       const strokes = this.editInk.getStrokes();
       const byGroup = new Map();
       const fresh = [];
       for (const s of strokes) {
+        savedIds.add(s.id);
         if (s.groupId && this.localInk.groups[s.groupId]) {
           if (!byGroup.has(s.groupId)) byGroup.set(s.groupId, []);
           byGroup.get(s.groupId).push(s);
         } else fresh.push(s);
       }
+      const final = new Map();
       for (const [gid, g] of Object.entries(this.localInk.groups)) {
         const now = byGroup.get(gid) || [];
-        if (!now.length) { commands.push(deleteInkCommand(gid)); continue; }
-        const before = g.strokes.map((s) => s.id).join(',');
-        const after = now.map((s) => s.id).join(',');
-        const bounds = { left: g.left, top: g.top, width: g.width, height: g.height };
-        if (before !== after) {
-          const part = `ink${gid}${uid().slice(0, 6)}`;
-          binaries.push({ name: part, type: 'image/png', data: await pngBytes(now, bounds) });
-          commands.push(replaceInkCommand({ groupId: gid, partName: part, width: bounds.width, height: bounds.height }));
-        }
-        groupsAfter[gid] = { ...bounds, strokes: now.map(stripStroke) };
+        final.set(gid, {
+          bounds: { left: g.left, top: g.top, width: g.width, height: g.height },
+          strokes: now,
+          existed: true,
+          changed: g.strokes.map((s) => s.id).join(',') !== now.map((s) => s.id).join(','),
+        });
       }
+      const NAH = 48;
       for (const cluster of clusterStrokes(fresh, 32)) {
-        const gid = uid();
-        const b = strokesBounds(cluster, 6);
-        const bounds = { left: Math.floor(b.left), top: Math.floor(b.top), width: Math.ceil(b.width), height: Math.ceil(b.height) };
-        const part = `ink${gid}`;
-        binaries.push({ name: part, type: 'image/png', data: await pngBytes(cluster, bounds) });
-        commands.push(newInkCommand({ groupId: gid, partName: part, ...bounds }));
-        groupsAfter[gid] = { ...bounds, strokes: cluster.map(stripStroke) };
+        const b0 = strokesBounds(cluster, 6);
+        const b = { left: Math.floor(b0.left), top: Math.floor(b0.top), width: Math.ceil(b0.width), height: Math.ceil(b0.height) };
+        let target = null;
+        for (const f of final.values()) {
+          if (!f.strokes.length) continue;
+          const g = f.bounds;
+          const near = b.left < g.left + g.width + NAH && b.left + b.width > g.left - NAH
+            && b.top < g.top + g.height + NAH && b.top + b.height > g.top - NAH;
+          if (near && b.left >= g.left - 2 && b.top >= g.top - 2) { target = f; break; }
+        }
+        if (target) {
+          const g = target.bounds;
+          g.width = Math.max(g.left + g.width, b.left + b.width) - g.left;
+          g.height = Math.max(g.top + g.height, b.top + b.height) - g.top;
+          target.strokes.push(...cluster);
+          target.changed = true;
+        } else {
+          final.set(uid(), { bounds: b, strokes: [...cluster], existed: false, changed: true });
+        }
+      }
+      for (const [gid, f] of final) {
+        if (f.existed && !f.strokes.length) { commands.push(deleteInkCommand(gid)); continue; }
+        if (f.changed) {
+          const part = f.existed ? `ink${gid}${uid().slice(0, 6)}` : `ink${gid}`;
+          binaries.push({ name: part, type: 'image/png', data: await pngBytes(f.strokes, f.bounds) });
+          commands.push(f.existed
+            ? replaceInkCommand({ groupId: gid, partName: part, width: f.bounds.width, height: f.bounds.height })
+            : newInkCommand({ groupId: gid, partName: part, ...f.bounds }));
+        }
+        groupsAfter[gid] = { ...f.bounds, strokes: f.strokes.map(stripStroke) };
       }
     } else {
       Object.assign(groupsAfter, this.localInk.groups);
     }
-    return { commands, binaries, inkAfter: { groups: groupsAfter } };
+    return { commands, binaries, inkAfter: { groups: groupsAfter }, textChanged, savedIds };
+  }
+
+  _inkDirty() {
+    return !!this.editInk && (this.editInk.isDirty() || this._inkPending);
+  }
+
+  /** Nach reinem Stift-Speichern: kein Neuladen, nur Gruppen übernehmen (währenddessen Gezeichnetes bleibt erhalten). */
+  applyInkSaved(inkAfter, savedIds) {
+    this.localInk = inkAfter;
+    const groupOf = new Map();
+    for (const [gid, g] of Object.entries(inkAfter.groups)) for (const s of g.strokes) groupOf.set(s.id, gid);
+    const extras = [];
+    const all = this.editInk.getStrokes().map((s) => {
+      if (groupOf.has(s.id)) return { ...s, groupId: groupOf.get(s.id) };
+      if (!savedIds.has(s.id)) extras.push(s);
+      return s;
+    });
+    this.editInk.setStrokes(all);
+    this._inkPending = extras.length > 0;
+    this.onDirty(this.isDirty());
+  }
+
+  /** Cursorposition merken (Container, Block, Zeichen), um sie nach dem Neuladen wiederherzustellen. */
+  caretState() {
+    const sel = getSelection();
+    if (!sel.rangeCount || !this.contentEl?.contains(sel.anchorNode)) return null;
+    const outlines = [...this.contentEl.querySelectorAll(':scope > .kl-outline')];
+    const ci = outlines.findIndex((o) => o.contains(sel.anchorNode));
+    if (ci < 0) return null;
+    const outline = outlines[ci];
+    const blocks = [...outline.children];
+    const bi = blocks.findIndex((b) => b.contains(sel.anchorNode));
+    const block = blocks[bi] || outline;
+    const r = document.createRange();
+    r.selectNodeContents(block);
+    r.setEnd(sel.anchorNode, sel.anchorOffset);
+    return { ci, bi, offset: r.toString().length };
+  }
+
+  restoreCaret(state) {
+    if (!state || this.readOnly) return;
+    const outline = [...this.contentEl.querySelectorAll(':scope > .kl-outline')][state.ci];
+    if (!outline) return;
+    const block = outline.children[state.bi] || outline;
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    let left = state.offset;
+    let node = walker.nextNode();
+    let last = null;
+    while (node) {
+      if (left <= node.textContent.length) break;
+      left -= node.textContent.length;
+      last = node;
+      node = walker.nextNode();
+    }
+    const target = node || last;
+    const range = document.createRange();
+    if (target) range.setStart(target, Math.min(left, target.textContent.length));
+    else range.setStart(block, 0);
+    range.collapse(true);
+    outline.focus({ preventScroll: true });
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
   }
 }
 

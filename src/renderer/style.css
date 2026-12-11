@@ -67,6 +67,9 @@ select { border: 1px solid var(--linie); border-radius: 6px; background: var(--b
 
 /* Spalten */
 .spalten { display: grid; grid-template-columns: 250px 260px 1fr; min-height: 0; }
+body.leiste-zu .spalten { grid-template-columns: 0 0 1fr; }
+body.leiste-zu .baum, body.leiste-zu .seiten { visibility: hidden; border: 0; }
+.leiste-knopf { font-size: 18px; width: 36px; }
 .spalte { min-height: 0; overflow: auto; }
 .baum { border-right: 1px solid var(--linie); padding: 8px 6px; }
 .seiten { border-right: 1px solid var(--linie); background: var(--papier-2); display: flex; flex-direction: column; overflow: hidden; }
@@ -158,5 +161,5 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 .klein { font-size: 12px; color: var(--grau); }
 
 @media (max-width: 1100px) {
-  .spalten { grid-template-columns: 200px 210px 1fr; }
+  body:not(.leiste-zu) .spalten { grid-template-columns: 200px 210px 1fr; }
 }

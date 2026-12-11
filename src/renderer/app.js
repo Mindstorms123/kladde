@@ -153,19 +153,19 @@ async function openSection(section, refresh = false) {
 
 // ---------- Seite ----------
 let openToken = 0;
-async function openPage(p, { keepScroll = false } = {}) {
+async function openPage(p, { keepScroll = false, quiet = false } = {}) {
   if (state.page?.id !== p.id && !(await leavePage())) return;
   const token = ++openToken;
   const scroll = keepScroll ? { x: $('#blatt').scrollLeft, y: $('#blatt').scrollTop } : null;
   state.page = p;
   renderPages();
-  status('Lade Seite …', { sticky: true });
+  if (!quiet) status('Lade Seite …', { sticky: true });
   try {
     const [r, ink] = await Promise.all([k.onenote.page(p.id), k.ink.load(p.id).catch(() => ({ groups: {} }))]);
     if (token !== openToken) return;
     view.show(p, r.data, ink, { readOnly: !!r.offline });
     if (scroll) { $('#blatt').scrollLeft = scroll.x; $('#blatt').scrollTop = scroll.y; }
-    status(r.offline ? 'Offline – nur lesen' : '', { error: !!r.offline, sticky: !!r.offline });
+    if (!quiet || r.offline) status(r.offline ? 'Offline – nur lesen' : '', { error: !!r.offline, sticky: !!r.offline });
     updateSaveState();
   } catch (e) { fehler(e, 'Seite laden'); }
 }
@@ -182,20 +182,21 @@ let autosaveSeconds = 4;
 function scheduleAutosave() {
   clearTimeout(autosaveTimer);
   if (!autosaveSeconds) return;
-  autosaveTimer = setTimeout(() => { if (view.isDirty() && !state.saving) save(); }, autosaveSeconds * 1000);
+  const sekunden = view.mode === 'pen' ? Math.max(autosaveSeconds, 8) : autosaveSeconds;
+  autosaveTimer = setTimeout(() => { if (view.isDirty() && !state.saving) save(); }, sekunden * 1000);
 }
 
 async function save() {
   if (!state.page || !view.isDirty() || view.readOnly) return true;
   if (state.saving) return false;
-  // nicht mitten im Strich oder beim Tippen eines Wortes speichern, wenn automatisch
   state.saving = true;
+  view.saving = true; // Tippen während des Speicherns sperren (IDs ändern sich danach)
   clearTimeout(autosaveTimer);
   $('#speichern').disabled = true;
   status('Speichert …', { sticky: true });
   const page = state.page;
   try {
-    const { commands, binaries, inkAfter } = await view.buildSave();
+    const { commands, binaries, inkAfter, textChanged, savedIds } = await view.buildSave();
     if (commands.length) await k.onenote.patch(page.id, commands, binaries);
     await k.ink.save(page.id, inkAfter);
     const newTitle = view.titleInput.value.trim();
@@ -203,17 +204,27 @@ async function save() {
       page.title = newTitle;
       renderPages();
     }
-    state.saving = false;
     status('Gespeichert');
-    if (state.page?.id === page.id) await openPage(page, { keepScroll: true });
+    if (state.page?.id === page.id) {
+      if (textChanged) {
+        // Text geändert → neu laden (neue IDs von OneNote), Cursor und Scrollposition behalten
+        const caret = view.caretState();
+        state.saving = false;
+        view.saving = false;
+        await openPage(page, { keepScroll: true, quiet: true });
+        view.restoreCaret(caret);
+      } else {
+        view.applyInkSaved(inkAfter, savedIds);
+      }
+    }
     return true;
   } catch (e) {
-    state.saving = false;
     fehler(e, 'Speichern');
-    updateSaveState();
     return false;
   } finally {
     state.saving = false;
+    view.saving = false;
+    updateSaveState();
   }
 }
 
@@ -280,12 +291,32 @@ $('#neue-seite').addEventListener('click', () => newPage());
 $('#seiten-filter').addEventListener('input', () => renderPages());
 $('#konto').addEventListener('click', () => openAccount());
 
+// Seitenleiste ein-/ausklappen
+function setSidebar(collapsed) {
+  document.body.classList.toggle('leiste-zu', collapsed);
+  $('#seitenleiste').setAttribute('aria-pressed', String(collapsed));
+  $('#seitenleiste').title = collapsed ? 'Seitenleiste einblenden (Strg+\\)' : 'Seitenleiste ausblenden (Strg+\\)';
+  localStorage.setItem('leisteZu', collapsed ? '1' : '0');
+  requestAnimationFrame(() => view.editInk?.redraw());
+}
+$('#seitenleiste').addEventListener('click', () => setSidebar(!document.body.classList.contains('leiste-zu')));
+setSidebar(localStorage.getItem('leisteZu') === '1');
+
+// Diagnose: was meldet der Stift? (Start mit KLADDE_STIFT_DIAGNOSE=1)
+if (location.hash.includes('stiftdiagnose')) {
+  const log = (e) => console.log(`[stift] ${e.type} typ=${e.pointerType} button=${e.button} buttons=${e.buttons} druck=${e.pressure.toFixed(2)} neigung=${e.tiltX}/${e.tiltY}`);
+  for (const t of ['pointerdown', 'pointerup']) window.addEventListener(t, log, true);
+  let last = 0;
+  window.addEventListener('pointermove', (e) => { if (e.buttons !== last) { last = e.buttons; log(e); } }, true);
+}
+
 document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   const inText = e.target.closest?.('input, select, [contenteditable="true"]');
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   else if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newPage(); }
   else if (e.key === 'F5') { e.preventDefault(); $('#sync').click(); }
+  else if (mod && e.key === '\\') { e.preventDefault(); $('#seitenleiste').click(); }
   else if (mod && e.key === '1' && view.mode === 'text') { e.preventDefault(); view.format('todo'); }
   else if (view.mode === 'pen' && mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) view.redo(); else view.undo(); }
   else if (!inText && !mod && e.key.toLowerCase() === 'p') view.setMode('pen');
