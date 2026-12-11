@@ -31,13 +31,14 @@ Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt 
 | ✅ | Notizbücher, Abschnittsgruppen, Abschnitte, Seiten (mit Unterseiten-Ebenen) |
 | ✅ | Seiten lesen mit Text, Listen, Tabellen, Bildern, Aufgaben-Kästchen; offline lesen aus dem Zwischenspeicher |
 | ✅ | Text bearbeiten (fett, kursiv, Überschriften, Listen, Aufgaben), neue Textblöcke per Klick, Titel ändern |
-| ✅ | Neue Seiten anlegen, Seiten löschen (Rechtsklick in der Seitenliste) |
+| ✅ | Neue Seiten anlegen; Seiten verschieben, kopieren und löschen (Rechtsklick in der Seitenliste oder Ziehen auf Abschnitt) |
+| ✅ | Offline bearbeiten zwischengespeicherter Seiten (Text + Stift) mit Warteschlange, automatischem Abgleich und Offline-Kopie bei Konflikten |
+| ✅ | Dateianhänge öffnen und über „Speichern unter …“ sichern |
+| ✅ | Volltextsuche über alle Seiten (`Strg+F` / `Strg+K`, online + lokaler Index für zwischengespeicherte Seiten) |
 | ✅ | Stift: Druck, Farben, Textmarker, Radierer/Radier-Ende, Rückgängig; Finger scrollt |
 | ✅ | Handschrift aus OneNote wird angezeigt (InkML), sofern Graph sie liefert |
 | ⚠️ | Neue Handschrift wird als **Bild** in OneNote gespeichert – Graph kann keine echte Tinte schreiben. In Kladde bleibt sie als Vektor bearbeitbar (lokal gespeichert). |
 | ⚠️ | OneNote-Handschrift kann in Kladde nicht gelöscht/geändert werden |
-| ❌ | Offline bearbeiten (Änderungen nur online speicherbar) |
-| ❌ | Anhänge öffnen, Volltextsuche über alle Seiten, Seiten verschieben |
 
 ## Aufbau
 

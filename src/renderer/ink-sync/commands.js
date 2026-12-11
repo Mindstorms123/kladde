@@ -1,0 +1,114 @@
+// Hilfsfunktionen für den Abgleich und Graph-PATCH-Befehle des Vektor-Anhangs (<object data-attachment="kladde-ink.json">).
+// Rein funktional, ohne DOM – damit in Node testbar.
+
+export const INK_BOX_DATA_ID = 'kl-inkdata-box';
+export const INK_DATA_ID = 'kl-ink-data';
+export const INK_ATTACHMENT_NAME = 'kladde-ink.json';
+export const INK_MIME_TYPE = 'application/json';
+
+const RES_ID_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
+
+function attrsOf(tagStr) {
+  const attrs = {};
+  const re = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m;
+  while ((m = re.exec(tagStr)) !== null) {
+    attrs[m[1].toLowerCase()] = m[2] ?? m[3] ?? '';
+  }
+  return attrs;
+}
+
+/**
+ * Sucht im OneNote-Output-HTML nach dem Kladde-Vektoranhang und dessen Container-div.
+ * Funktioniert unabhängig von der Attribut-Reihenfolge, die Microsoft Graph zurückgibt.
+ */
+export function findInkAttachment(html) {
+  const src = String(html || '');
+  let hasBox = false;
+  for (const m of src.matchAll(/<div\b[^>]*>/gi)) {
+    const attrs = attrsOf(m[0]);
+    if (attrs['data-id'] === INK_BOX_DATA_ID) { hasBox = true; break; }
+  }
+
+  for (const m of src.matchAll(/<object\b[^>]*>/gi)) {
+    const attrs = attrsOf(m[0]);
+    if (attrs['data-id'] === INK_DATA_ID || attrs['data-attachment'] === INK_ATTACHMENT_NAME) {
+      const dataUrl = attrs.data || '';
+      const resMatch = RES_ID_RE.exec(dataUrl);
+      return {
+        found: true,
+        hasBox,
+        id: attrs.id || null,
+        dataId: attrs['data-id'] || null,
+        attachmentName: attrs['data-attachment'] || INK_ATTACHMENT_NAME,
+        dataUrl,
+        resourceId: resMatch ? decodeURIComponent(resMatch[1]) : null,
+      };
+    }
+  }
+  return { found: false, hasBox, id: null, dataId: null, attachmentName: null, dataUrl: null, resourceId: null };
+}
+
+/**
+ * Erzeugt die Graph-PATCH-Befehle für das <object> gemäß onenote-update-page-Regeln:
+ * - Neues <div data-id="kl-inkdata-box"><object .../></div> per body/append, falls noch nicht vorhanden
+ * - append in #kl-inkdata-box, falls Box existiert aber <object> fehlt
+ * - replace auf #kl-ink-data (oder generierte id), falls <object> bereits existiert
+ * - replace mit "" (Löschen), falls keine Strichgruppen mehr vorhanden sind
+ */
+export function buildInkAttachmentCommands({
+  existing,
+  hasGroups,
+  partName,
+  left = 48,
+  top = 48,
+  attachmentName = INK_ATTACHMENT_NAME,
+  mimeType = INK_MIME_TYPE,
+}) {
+  const found = !!existing?.found;
+  const hasBox = !!existing?.hasBox;
+  if (!hasGroups) {
+    if (!found) return [];
+    const target = existing.dataId ? `#${existing.dataId}` : existing.id;
+    return target ? [{ target, action: 'replace', content: '' }] : [];
+  }
+  if (!partName || !/^[A-Za-z0-9_-]+$/.test(partName)) {
+    throw new Error('Ungültiger Multipart-Teilname für Vektoranhang');
+  }
+  const objectHtml = `<object data-id="${INK_DATA_ID}" data-attachment="${attachmentName}" data="name:${partName}" type="${mimeType}" />`;
+  if (found) {
+    const target = existing.dataId ? `#${existing.dataId}` : existing.id;
+    return [{ target, action: 'replace', content: objectHtml }];
+  }
+  if (hasBox) {
+    return [{ target: `#${INK_BOX_DATA_ID}`, action: 'append', content: objectHtml }];
+  }
+  return [{
+    target: 'body',
+    action: 'append',
+    content: `<div data-id="${INK_BOX_DATA_ID}" style="position:absolute;left:${Math.round(left)}px;top:${Math.round(top)}px;width:240px">${objectHtml}</div>`,
+  }];
+}
+
+/**
+ * Führt Remote-Vektoren (aus <object>) und lokalen Cache (`localInk`) zusammen und entfernt Gruppen,
+ * deren zugehöriges <img data-id="kl-ink-<gid>"> auf der Seite nicht mehr existiert (z. B. in OneNote gelöscht).
+ */
+export function mergeInkSources({ remoteInk, localInk, pageHtml }) {
+  const presentGroupIds = new Set();
+  for (const m of String(pageHtml || '').matchAll(/data-id\s*=\s*["']kl-ink-([^"']+)["']/gi)) {
+    presentGroupIds.add(m[1]);
+  }
+  // Remote-Stand hat Vorrang vor lokalem Cache, falls auf der Seite vorhanden (z. B. zweites Gerät).
+  // Lokaler Cache bleibt Fallback für ältere Seiten, die noch ohne <object> gespeichert wurden.
+  const base = remoteInk?.groups && Object.keys(remoteInk.groups).length
+    ? remoteInk.groups
+    : (localInk?.groups || {});
+  const groups = {};
+  for (const [gid, g] of Object.entries(base)) {
+    if (presentGroupIds.has(gid) && g?.strokes?.length) {
+      groups[gid] = g;
+    }
+  }
+  return { groups };
+}

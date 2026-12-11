@@ -1,7 +1,27 @@
 // Kladde – Oberfläche
-import { PageView } from './page-view.js';
+import { PageView, buildConflictCopyPayload } from './page-view.js';
+import { diffHtmlDocuments } from './patch.js';
 
-const k = window.kladde;
+// Fehler-Codes (code/status) gehen über Electron contextBridge verloren → in der Hauptwelt auspacken
+function unwrapBridge(raw) {
+  const out = {};
+  for (const [ns, fns] of Object.entries(raw)) {
+    out[ns] = {};
+    for (const [name, fn] of Object.entries(fns)) {
+      out[ns][name] = async (...args) => {
+        const r = await fn(...args);
+        if (r && r.ok) return r.value;
+        const err = new Error(r?.error?.message || 'Unbekannter Fehler');
+        err.code = r?.error?.code;
+        err.status = r?.error?.status;
+        throw err;
+      };
+    }
+  }
+  return out;
+}
+
+const k = window.kladdeRaw ? unwrapBridge(window.kladdeRaw) : window.kladde;
 const $ = (s) => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -10,7 +30,7 @@ const el = (tag, props = {}, ...kids) => {
     else if (key === 'text') e.textContent = v;
     else if (key.startsWith('on')) e.addEventListener(key.slice(2), v);
     else if (key === 'style') e.style.cssText = v;
-    else e.setAttribute(key, v);
+    else if (v !== undefined && v !== null) e.setAttribute(key, v);
   }
   e.append(...kids.filter((x) => x != null));
   return e;
@@ -23,11 +43,21 @@ const state = {
   page: null,        // Metadaten der offenen Seite
   saving: false,
   offline: false,
+  queuedIds: new Set(),
+  syncingQueue: false,
 };
+
+let draggedPage = null;
 
 const view = new PageView($('#blatt'), {
   onDirty: () => updateSaveState(),
   onModeChange: (m) => showMode(m),
+  onAttachmentOpen: (resId, name) => openAttachment(resId, name),
+  onAttachmentSaveAs: (resId, name) => saveAttachmentAs(resId, name),
+  onAttachmentMenu: (resId, name, x, y) => openContextMenu(x, y, [
+    { label: 'Öffnen', click: () => openAttachment(resId, name) },
+    { label: 'Speichern unter …', click: () => saveAttachmentAs(resId, name) },
+  ]),
 });
 
 // ---------- Status ----------
@@ -43,7 +73,12 @@ function status(text, { error = false, sticky = false } = {}) {
 function fehler(e, was) {
   console.error(was, e);
   if (e.code === 'LOGIN_REQUIRED') { status('Bitte anmelden', { error: true, sticky: true }); openAccount(); return; }
-  if (e.code === 'OFFLINE') { status('Offline – zeige gespeicherte Daten', { error: true, sticky: true }); return; }
+  if (e.code === 'OFFLINE') {
+    state.offline = true;
+    renderPages();
+    status('Offline – zeige gespeicherte Daten', { error: true, sticky: true });
+    return;
+  }
   status(`${was}: ${e.message}`, { error: true, sticky: true });
 }
 
@@ -56,7 +91,56 @@ function updateSaveState() {
   }
 }
 
-// ---------- Fragen ----------
+function updateQueueBadge(count) {
+  const btn = $('#warteschlange');
+  $('#warteschlange-anzahl').textContent = String(count);
+  btn.classList.toggle('versteckt', count <= 0);
+  btn.title = count === 1
+    ? '1 Seite wartet auf Übertragung – klicken zum Senden'
+    : `${count} Seiten warten auf Übertragung – klicken zum Senden`;
+}
+
+// ---------- Kontextmenü ----------
+function closeContextMenu() {
+  const m = $('#kontext-menue');
+  m.classList.add('versteckt');
+  m.replaceChildren();
+}
+
+function openContextMenu(x, y, items) {
+  const m = $('#kontext-menue');
+  m.replaceChildren();
+  for (const item of items) {
+    if (item.separator) { m.append(el('hr')); continue; }
+    const btn = el('button', {
+      type: 'button',
+      class: item.class || '',
+      text: item.label,
+      onclick: () => { closeContextMenu(); item.click(); },
+    });
+    if (item.disabled) btn.disabled = true;
+    m.append(btn);
+  }
+  m.classList.remove('versteckt');
+  const rect = m.getBoundingClientRect();
+  const left = Math.min(x, window.innerWidth - rect.width - 8);
+  const top = Math.min(y, window.innerHeight - rect.height - 8);
+  m.style.left = `${Math.max(4, left)}px`;
+  m.style.top = `${Math.max(4, top)}px`;
+}
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest?.('#kontext-menue')) closeContextMenu();
+  if (!e.target.closest?.('.suche-box')) hideSearchResults();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeContextMenu();
+    hideSearchResults();
+  }
+});
+
+// ---------- Fragen & Zielauswahl ----------
 function frage(text, ja = 'OK') {
   const d = $('#frage');
   $('#frage-text').textContent = text;
@@ -66,7 +150,74 @@ function frage(text, ja = 'OK') {
   return new Promise((res) => d.addEventListener('close', () => res(d.returnValue === 'ja'), { once: true }));
 }
 
+function chooseTargetSection(titleText, confirmLabel, { excludeSectionId = null } = {}) {
+  const d = $('#ziel-dialog');
+  $('#ziel-titel').textContent = titleText;
+  const okBtn = $('#ziel-ok');
+  okBtn.textContent = confirmLabel;
+  okBtn.disabled = true;
+  const treeEl = $('#ziel-baum');
+  treeEl.replaceChildren();
+
+  let selected = null;
+  const secBtn = (s, notebookId) => {
+    const isSelf = s.id === excludeSectionId;
+    const btn = el('button', {
+      type: 'button',
+      class: 'ziel-abschnitt',
+      text: isSelf ? `${s.name} (aktuell)` : s.name,
+      onclick: () => {
+        selected = { id: s.id, name: s.name, notebookId };
+        treeEl.querySelectorAll('.ziel-abschnitt').forEach((b) => b.classList.toggle('aktiv', b === btn));
+        okBtn.disabled = false;
+      },
+      ondblclick: () => {
+        if (isSelf) return;
+        selected = { id: s.id, name: s.name, notebookId };
+        d.close('ok');
+      },
+    });
+    if (isSelf) btn.disabled = true;
+    return btn;
+  };
+  const renderGroup = (g, notebookId) => el('div', { class: 'ziel-gruppe' },
+    el('div', { class: 'ziel-untergruppe', text: g.name }),
+    ...g.sections.map((s) => secBtn(s, notebookId)),
+    ...g.groups.map((x) => renderGroup(x, notebookId)));
+
+  for (const nb of state.tree) {
+    treeEl.append(
+      el('div', { class: 'ziel-buch', text: nb.name }),
+      el('div', { class: 'ziel-gruppe' },
+        ...nb.sections.map((s) => secBtn(s, nb.id)),
+        ...nb.groups.map((g) => renderGroup(g, nb.id))),
+    );
+  }
+
+  d.returnValue = '';
+  d.showModal();
+  return new Promise((res) => d.addEventListener('close', () => res(d.returnValue === 'ok' ? selected : null), { once: true }));
+}
+
 // ---------- Baum ----------
+function findSectionInTree(sectionId) {
+  const walk = (node, nb) => {
+    for (const s of node.sections || []) {
+      if (s.id === sectionId) return { id: s.id, name: s.name, notebookId: nb.id, notebookName: nb.name };
+    }
+    for (const g of node.groups || []) {
+      const hit = walk(g, nb);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  for (const nb of state.tree) {
+    const hit = walk(nb, nb);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 function renderTree() {
   const nav = $('#baum');
   nav.replaceChildren();
@@ -80,6 +231,20 @@ function renderTree() {
     title: s.name,
     'data-id': s.id,
     onclick: () => openSection({ id: s.id, name: s.name, notebookId }),
+    ondragover: (e) => {
+      if (!draggedPage || state.offline || s.id === state.section?.id) return;
+      e.preventDefault();
+      e.currentTarget.classList.add('drop-ziel');
+    },
+    ondragleave: (e) => e.currentTarget.classList.remove('drop-ziel'),
+    ondrop: (e) => {
+      e.currentTarget.classList.remove('drop-ziel');
+      if (!draggedPage || state.offline || s.id === state.section?.id) return;
+      e.preventDefault();
+      const page = draggedPage;
+      draggedPage = null;
+      performMoveOrCopy(page, { id: s.id, name: s.name, notebookId }, 'move');
+    },
   });
   const group = (g, notebookId) => el('details', { open: '' },
     el('summary', { text: g.name }),
@@ -105,6 +270,7 @@ async function loadTree(refresh = false) {
     state.tree = r.data;
     state.offline = !!r.offline;
     renderTree();
+    renderPages();
     if (r.fromCache && !refresh && !r.offline) loadTree(true); // im Hintergrund auffrischen
     else if (r.offline) status('Offline – zeige gespeicherte Daten', { error: true, sticky: true });
   } catch (e) { fehler(e, 'Notizbücher laden'); }
@@ -118,13 +284,30 @@ function renderPages() {
   for (const p of state.pages) {
     if (f && !(p.title || '').toLowerCase().includes(f)) continue;
     const d = p.modified ? new Date(p.modified).toLocaleDateString('de-DE') : '';
+    const queued = state.queuedIds.has(p.id);
+    const titleText = queued ? `⏳ ${p.title || 'Ohne Titel'}` : (p.title || 'Ohne Titel');
     ul.append(el('li', { class: `ebene-${Math.min(p.level || 0, 2)}` },
       el('button', {
         class: state.page?.id === p.id ? 'aktiv' : '',
         title: p.title || 'Ohne Titel',
+        draggable: state.offline ? 'false' : 'true',
         onclick: () => openPage(p),
-        oncontextmenu: (e) => { e.preventDefault(); deletePage(p); },
-      }, el('span', { class: 't', text: p.title || 'Ohne Titel' }), el('span', { class: 'd', text: d }))));
+        ondragstart: (e) => {
+          if (state.offline) { e.preventDefault(); return; }
+          draggedPage = p;
+          e.dataTransfer?.setData('text/plain', p.id);
+        },
+        ondragend: () => { draggedPage = null; },
+        oncontextmenu: (e) => {
+          e.preventDefault();
+          openContextMenu(e.clientX, e.clientY, [
+            { label: 'Verschieben nach …', disabled: state.offline, click: () => moveOrCopyPage(p, 'move') },
+            { label: 'Kopieren nach …', disabled: state.offline, click: () => moveOrCopyPage(p, 'copy') },
+            { separator: true },
+            { label: 'Löschen', class: 'gefahr-punkt', disabled: state.offline, click: () => deletePage(p) },
+          ]);
+        },
+      }, el('span', { class: 't', text: titleText }), el('span', { class: 'd', text: d }))));
   }
   $('#neue-seite').disabled = !state.section || state.offline;
 }
@@ -140,11 +323,13 @@ async function openSection(section, refresh = false) {
     const r = await k.onenote.pages(section.id, { refresh });
     if (state.section?.id !== section.id) return;
     state.pages = r.data;
+    state.offline = !!r.offline;
     renderPages();
     if (r.fromCache && !refresh && !r.offline) {
       k.onenote.pages(section.id, { refresh: true }).then((r2) => {
         if (state.section?.id !== section.id) return;
         state.pages = r2.data;
+        state.offline = !!r2.offline;
         renderPages();
       }).catch(() => {});
     }
@@ -163,9 +348,19 @@ async function openPage(p, { keepScroll = false, quiet = false } = {}) {
   try {
     const [r, ink] = await Promise.all([k.onenote.page(p.id), k.ink.load(p.id).catch(() => ({ groups: {} }))]);
     if (token !== openToken) return;
-    view.show(p, r.data, ink, { readOnly: !!r.offline });
+    if (r.offline) state.offline = true;
+    view.show(p, r.data, ink, {
+      readOnly: false,
+      baseHtml: r.baseHtml || null,
+      baseInk: r.baseInk || null,
+      modified: r.modified || p.modified || '',
+      queued: !!r.queued,
+    });
     if (scroll) { $('#blatt').scrollLeft = scroll.x; $('#blatt').scrollTop = scroll.y; }
-    if (!quiet || r.offline) status(r.offline ? 'Offline – nur lesen' : '', { error: !!r.offline, sticky: !!r.offline });
+    if (r.queued) status('Offline gespeichert – wird übertragen, sobald online', { sticky: true });
+    else if (r.offline) status('Offline – Änderungen werden lokal vorgemerkt', { sticky: true });
+    else if (!quiet) status('');
+    renderPages();
     updateSaveState();
   } catch (e) { fehler(e, 'Seite laden'); }
 }
@@ -186,6 +381,27 @@ function scheduleAutosave() {
   autosaveTimer = setTimeout(() => { if (view.isDirty() && !state.saving) save(); }, sekunden * 1000);
 }
 
+async function enqueueOfflineSave(page, res) {
+  const newTitle = view.titleInput.value.trim();
+  const qRes = await k.queue.save({
+    pageId: page.id,
+    sectionId: state.section?.id || page.sectionId || '',
+    title: newTitle,
+    baseModified: res.baseModified,
+    baseHtml: res.baseHtml,
+    currentHtml: res.currentHtml,
+    baseInk: res.baseInk,
+    inkAfter: res.inkAfter,
+    inkCommands: res.inkCommands,
+  }, res.binaries);
+  state.queuedIds.add(page.id);
+  updateQueueBadge(qRes.count);
+  view.applyOfflineSaved(res.inkCommands.length > 0);
+  if (newTitle !== page.title) page.title = newTitle;
+  renderPages();
+  status('Offline gespeichert – wird übertragen, sobald online', { sticky: true });
+}
+
 async function save() {
   if (!state.page || !view.isDirty() || view.readOnly) return true;
   if (state.saving) return false;
@@ -195,10 +411,15 @@ async function save() {
   $('#speichern').disabled = true;
   status('Speichert …', { sticky: true });
   const page = state.page;
+  let res;
   try {
-    const { commands, binaries, inkAfter, textChanged, savedIds } = await view.buildSave();
-    if (commands.length) await k.onenote.patch(page.id, commands, binaries);
-    await k.ink.save(page.id, inkAfter);
+    res = await view.buildSave();
+    if (state.offline || !navigator.onLine) {
+      await enqueueOfflineSave(page, res);
+      return true;
+    }
+    if (res.commands.length) await k.onenote.patch(page.id, res.commands, res.binaries);
+    await k.ink.save(page.id, res.inkAfter);
     const newTitle = view.titleInput.value.trim();
     if (newTitle !== page.title) {
       page.title = newTitle;
@@ -206,7 +427,7 @@ async function save() {
     }
     status('Gespeichert');
     if (state.page?.id === page.id) {
-      if (textChanged) {
+      if (res.textChanged) {
         // Text geändert → neu laden (neue IDs von OneNote), Cursor und Scrollposition behalten
         const caret = view.caretState();
         state.saving = false;
@@ -214,11 +435,16 @@ async function save() {
         await openPage(page, { keepScroll: true, quiet: true });
         view.restoreCaret(caret);
       } else {
-        view.applyInkSaved(inkAfter, savedIds);
+        view.applyInkSaved(res.inkAfter, res.savedIds);
       }
     }
     return true;
   } catch (e) {
+    if (e.code === 'OFFLINE' && res) {
+      state.offline = true;
+      await enqueueOfflineSave(page, res);
+      return true;
+    }
     fehler(e, 'Speichern');
     return false;
   } finally {
@@ -228,8 +454,92 @@ async function save() {
   }
 }
 
+// ---------- Offline-Warteschlange übertragen ----------
+function formatConflictTitleLocal(title) {
+  const clean = String(title || '').trim() || 'Ohne Titel';
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const datum = `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${clean} (Offline-Kopie ${datum})`;
+}
+
+async function syncQueue() {
+  if (state.syncingQueue) return;
+  state.syncingQueue = true;
+  try {
+    const items = await k.queue.list();
+    state.queuedIds = new Set(items.map((i) => i.pageId));
+    updateQueueBadge(items.length);
+    renderPages();
+    if (!items.length || !navigator.onLine) return;
+
+    let syncedCount = 0;
+    const conflicts = [];
+    for (const item of items) {
+      if (state.page?.id === item.pageId && view.isDirty()) continue;
+      const textCommands = diffHtmlDocuments(item.baseHtml, item.currentHtml);
+      let res;
+      try {
+        res = await k.queue.commitPatch(item.pageId, textCommands);
+      } catch (e) {
+        if (e.code === 'OFFLINE') {
+          state.offline = true;
+          renderPages();
+          break;
+        }
+        console.error('Übertragen fehlgeschlagen', e);
+        status(`Übertragung fehlgeschlagen: ${e.message}`, { error: true, sticky: true });
+        continue;
+      }
+
+      if (res?.conflict) {
+        const copyTitle = formatConflictTitleLocal(item.title);
+        const { copyHtml, binaries } = await buildConflictCopyPayload(item.currentHtml, item.inkAfter, copyTitle);
+        await k.queue.commitConflictCopy(item.pageId, item.sectionId, copyTitle, copyHtml, binaries, item.inkAfter);
+        conflicts.push(copyTitle);
+        if (state.section?.id === item.sectionId) {
+          const rPages = await k.onenote.pages(item.sectionId, { refresh: true }).catch(() => null);
+          if (rPages && state.section?.id === item.sectionId) {
+            state.pages = rPages.data;
+            renderPages();
+          }
+        }
+        if (state.page?.id === item.pageId) {
+          const freshMeta = state.pages.find((p) => p.id === item.pageId) || state.page;
+          await openPage(freshMeta, { quiet: true });
+        }
+      } else if (res?.synced) {
+        syncedCount++;
+        state.offline = false;
+        if (state.section?.id === item.sectionId) {
+          const rPages = await k.onenote.pages(item.sectionId, { refresh: true }).catch(() => null);
+          if (rPages && state.section?.id === item.sectionId) state.pages = rPages.data;
+        }
+        if (state.page?.id === item.pageId) {
+          const caret = view.caretState();
+          await openPage(state.page, { keepScroll: true, quiet: true });
+          view.restoreCaret(caret);
+        }
+      }
+    }
+
+    const after = await k.queue.list();
+    state.queuedIds = new Set(after.map((i) => i.pageId));
+    updateQueueBadge(after.length);
+    renderPages();
+    if (conflicts.length) {
+      status(`Konflikt – Offline-Kopie angelegt: „${conflicts[0]}“`, { error: true, sticky: true });
+    } else if (syncedCount > 0) {
+      status(`${syncedCount} Offline-${syncedCount === 1 ? 'Änderung' : 'Änderungen'} übertragen`);
+    }
+  } finally {
+    state.syncingQueue = false;
+  }
+}
+
+// ---------- Seiten anlegen, löschen, verschieben, kopieren ----------
 async function newPage() {
-  if (!state.section || !(await leavePage())) return;
+  if (!state.section || state.offline || !(await leavePage())) return;
   try {
     status('Lege Seite an …', { sticky: true });
     const p = await k.onenote.createPage(state.section.id, 'Neue Seite');
@@ -241,15 +551,171 @@ async function newPage() {
 }
 
 async function deletePage(p) {
+  if (state.offline) return;
   if (!(await frage(`Seite „${p.title || 'Ohne Titel'}“ endgültig löschen? Sie landet nicht im Papierkorb von Kladde.`, 'Löschen'))) return;
   try {
     await k.onenote.deletePage(p.id);
     state.pages = state.pages.filter((x) => x.id !== p.id);
+    state.queuedIds.delete(p.id);
     if (state.page?.id === p.id) { state.page = null; view.clear(); }
     renderPages();
     status('Seite gelöscht');
   } catch (e) { fehler(e, 'Löschen'); }
 }
+
+async function moveOrCopyPage(p, mode) {
+  if (state.offline) return;
+  if (state.page?.id === p.id && !(await leavePage())) return;
+  const target = await chooseTargetSection(
+    mode === 'move' ? `„${p.title || 'Ohne Titel'}“ verschieben nach …` : `„${p.title || 'Ohne Titel'}“ kopieren nach …`,
+    mode === 'move' ? 'Verschieben' : 'Kopieren',
+    { excludeSectionId: mode === 'move' ? state.section?.id : null },
+  );
+  if (!target) return;
+  await performMoveOrCopy(p, target, mode);
+}
+
+async function performMoveOrCopy(p, target, mode) {
+  if (state.offline) return;
+  if (state.page?.id === p.id && !(await leavePage())) return;
+  try {
+    status(mode === 'move' ? 'Verschiebe Seite …' : 'Kopiere Seite …', { sticky: true });
+    if (mode === 'move') {
+      await k.onenote.movePage(p.id, target.id);
+      state.pages = state.pages.filter((x) => x.id !== p.id);
+      state.queuedIds.delete(p.id);
+      if (state.page?.id === p.id) { state.page = null; view.clear(); }
+      renderPages();
+      status(`Seite nach „${target.name}“ verschoben`);
+    } else {
+      await k.onenote.copyPage(p.id, target.id);
+      if (state.section?.id === target.id) {
+        const r = await k.onenote.pages(target.id, { refresh: true });
+        state.pages = r.data;
+        renderPages();
+      }
+      status(`Seite nach „${target.name}“ kopiert`);
+    }
+  } catch (e) { fehler(e, mode === 'move' ? 'Verschieben' : 'Kopieren'); }
+}
+
+// ---------- Anhänge ----------
+async function openAttachment(resId, name) {
+  try {
+    status(`Lade Anhang „${name}“ …`, { sticky: true });
+    const res = await k.attachment.open(resId, name);
+    if (res.openError) status(`Gespeichert unter ${res.path} (${res.openError})`);
+    else status(`Anhang geöffnet: ${res.name}`);
+  } catch (e) { fehler(e, 'Anhang öffnen'); }
+}
+
+async function saveAttachmentAs(resId, name) {
+  try {
+    const res = await k.attachment.saveAs(resId, name);
+    if (res.saved) status(`Anhang gespeichert: ${res.name}`);
+  } catch (e) { fehler(e, 'Anhang speichern'); }
+}
+
+// ---------- Volltextsuche ----------
+let searchTimer = null;
+let searchSeq = 0;
+
+function hideSearchResults() {
+  $('#suche-ergebnisse').classList.add('versteckt');
+}
+
+function renderSnippetNodes(snippet) {
+  const frag = document.createDocumentFragment();
+  if (!snippet) return frag;
+  if (snippet.before) frag.append(document.createTextNode(snippet.before));
+  if (snippet.match) frag.append(el('mark', { text: snippet.match }));
+  if (snippet.after) frag.append(document.createTextNode(snippet.after));
+  return frag;
+}
+
+function renderSearchResults(results, query) {
+  const box = $('#suche-ergebnisse');
+  box.replaceChildren();
+  if (!results.length) {
+    box.append(el('div', { class: 'suche-leer', text: 'Keine Treffer gefunden.' }));
+    box.classList.remove('versteckt');
+    return;
+  }
+  for (const r of results) {
+    const pfad = [r.notebookName, r.sectionName].filter(Boolean).join(' › ');
+    const snippetEl = el('span', { class: 'st-text' });
+    snippetEl.append(renderSnippetNodes(r.snippet));
+    box.append(el('button', {
+      type: 'button',
+      class: 'suche-treffer',
+      role: 'option',
+      onclick: () => openSearchResult(r, query),
+    },
+    el('span', { class: 'st-titel', text: r.title || 'Ohne Titel' }),
+    pfad ? el('span', { class: 'st-pfad', text: pfad }) : null,
+    (r.snippet?.before || r.snippet?.match || r.snippet?.after) ? snippetEl : null));
+  }
+  box.classList.remove('versteckt');
+}
+
+async function runSearch(query) {
+  const q = String(query || '').trim();
+  if (!q) { hideSearchResults(); return; }
+  const seq = ++searchSeq;
+  try {
+    const { results } = await k.onenote.search(q);
+    if (seq !== searchSeq) return;
+    renderSearchResults(results, q);
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    fehler(e, 'Suche');
+  }
+}
+
+async function openSearchResult(item, query) {
+  hideSearchResults();
+  if (item.sectionId && state.section?.id !== item.sectionId) {
+    const sec = findSectionInTree(item.sectionId) || {
+      id: item.sectionId,
+      name: item.sectionName || 'Abschnitt',
+      notebookId: item.notebookId || '',
+    };
+    await openSection(sec);
+    if (state.section?.id !== item.sectionId) return;
+  }
+  const pageObj = state.pages.find((p) => p.id === item.pageId) || {
+    id: item.pageId,
+    title: item.title,
+    modified: item.modified || '',
+    sectionId: item.sectionId || '',
+    level: item.level || 0,
+    order: item.order ?? 0,
+  };
+  await openPage(pageObj);
+  view.scrollToMatch(query);
+}
+
+$('#suche').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value;
+  if (!q.trim()) { hideSearchResults(); return; }
+  searchTimer = setTimeout(() => runSearch(q), 200);
+});
+$('#suche').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    clearTimeout(searchTimer);
+    runSearch(e.target.value);
+  } else if (e.key === 'Escape') {
+    hideSearchResults();
+    e.target.blur();
+  }
+});
+$('#suche').addEventListener('focus', (e) => {
+  if (e.target.value.trim() && $('#suche-ergebnisse').children.length) {
+    $('#suche-ergebnisse').classList.remove('versteckt');
+  }
+});
 
 // ---------- Modus & Werkzeuge ----------
 function showMode(m) {
@@ -281,8 +747,10 @@ $('#breite').addEventListener('change', () => {
 $('#undo').addEventListener('click', () => view.undo());
 $('#redo').addEventListener('click', () => view.redo());
 $('#speichern').addEventListener('click', () => save());
+$('#warteschlange').addEventListener('click', () => syncQueue());
 $('#sync').addEventListener('click', async () => {
   if (!(await leavePage())) return;
+  await syncQueue();
   await loadTree(true);
   if (state.section) await openSection(state.section, true);
   if (state.page) await openPage(state.page);
@@ -315,6 +783,11 @@ document.addEventListener('keydown', (e) => {
   const inText = e.target.closest?.('input, select, [contenteditable="true"]');
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   else if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newPage(); }
+  else if (mod && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
+    e.preventDefault();
+    $('#suche').focus();
+    $('#suche').select();
+  }
   else if (e.key === 'F5') { e.preventDefault(); $('#sync').click(); }
   else if (mod && e.key === '\\') { e.preventDefault(); $('#seitenleiste').click(); }
   else if (mod && e.key === '1' && view.mode === 'text') { e.preventDefault(); view.format('todo'); }
@@ -323,6 +796,14 @@ document.addEventListener('keydown', (e) => {
   else if (!inText && !mod && e.key.toLowerCase() === 't') view.setMode('text');
   else if (e.key === 'Escape' && view.mode === 'pen') view.setMode('text');
 });
+
+window.addEventListener('online', () => {
+  state.offline = false;
+  syncQueue();
+});
+setInterval(() => {
+  if (state.queuedIds.size > 0) syncQueue();
+}, 60_000);
 
 window.addEventListener('beforeunload', (e) => {
   if (view.isDirty()) { save(); e.preventDefault(); e.returnValue = ''; }
@@ -378,7 +859,8 @@ async function openAccount() {
     if (d.returnValue === 'abmelden') {
       if (!(await leavePage())) return;
       await k.auth.logout();
-      Object.assign(state, { tree: [], section: null, pages: [], page: null });
+      Object.assign(state, { tree: [], section: null, pages: [], page: null, queuedIds: new Set() });
+      updateQueueBadge(0);
       view.clear();
       renderTree();
       renderPages();
@@ -398,4 +880,5 @@ async function openAccount() {
   if (!st.signedIn) { renderTree(); openAccount(); return; }
   status(`Angemeldet als ${st.account.username}`);
   await loadTree(false);
+  await syncQueue();
 })();

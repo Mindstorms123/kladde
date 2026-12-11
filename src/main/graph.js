@@ -177,8 +177,108 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 export async function createPage(sectionId, title) {
   const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${new Date().toISOString()}" /></head>`
     + `<body data-absolute-enabled="true"><div style="position:absolute;left:48px;top:120px;width:624px"><p></p></div></body></html>`;
-  const p = await json(`/sections/${encodeURIComponent(sectionId)}/pages`, { method: 'POST', headers: { 'Content-Type': 'text/html' }, body: html });
+  return createPageWithContent(sectionId, title, html);
+}
+
+/** Legt eine Seite mit fertigem HTML und optionalen Binärteilen (z. B. Offline-Kopie) an. */
+export async function createPageWithContent(sectionId, title, html, binaries = []) {
+  const url = `/sections/${encodeURIComponent(sectionId)}/pages`;
+  let p;
+  if (!binaries.length) {
+    p = await json(url, { method: 'POST', headers: { 'Content-Type': 'text/html' }, body: html });
+  } else {
+    const boundary = `KladdeSeite${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+    const chunks = [];
+    const push = (s) => chunks.push(Buffer.from(s, 'utf8'));
+    push(`--${boundary}\r\nContent-Disposition: form-data; name="Presentation"\r\nContent-Type: text/html\r\n\r\n${html}\r\n`);
+    for (const b of binaries) {
+      if (!/^[A-Za-z0-9_-]+$/.test(b.name)) throw new Error('Ungültiger Teilname');
+      push(`--${boundary}\r\nContent-Disposition: form-data; name="${b.name}"\r\nContent-Type: ${b.type}\r\n\r\n`);
+      chunks.push(Buffer.from(b.data));
+      push('\r\n');
+    }
+    push(`--${boundary}--\r\n`);
+    p = await json(url, { method: 'POST', headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` }, body: Buffer.concat(chunks) });
+  }
   return { id: p.id, title: p.title || title, created: p.createdDateTime, modified: p.lastModifiedDateTime, level: 0, order: 0 };
+}
+
+/** Metadaten einer Seite abrufen (insbesondere lastModifiedDateTime und parentSection). */
+export async function pageMeta(pageId) {
+  const p = await json(`/pages/${encodeURIComponent(pageId)}?$select=id,title,createdDateTime,lastModifiedDateTime&$expand=parentSection($select=id,displayName)`);
+  return {
+    id: p.id,
+    title: p.title || '',
+    created: p.createdDateTime,
+    modified: p.lastModifiedDateTime || '',
+    sectionId: p.parentSection?.id || '',
+    sectionName: p.parentSection?.displayName || '',
+  };
+}
+
+/** Seite asynchron in einen Zielabschnitt kopieren und auf Abschluss der Operation warten. */
+export async function copyPageToSection(pageId, targetSectionId) {
+  const res = await request(`/pages/${encodeURIComponent(pageId)}/copyToSection`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: targetSectionId }),
+  });
+  let opUrl = res.headers.get('operation-location') || '';
+  if (!opUrl) {
+    const body = await res.json().catch(() => null);
+    if (body?.id) opUrl = `/operations/${encodeURIComponent(body.id)}`;
+  }
+  if (!opUrl) throw new GraphError(res.status, 'Kopier-Operation hat keine Status-URL zurückgegeben');
+
+  for (let i = 0; i < 120; i++) {
+    const op = await json(opUrl);
+    const st = String(op?.status || '').toLowerCase();
+    if (st === 'completed') {
+      const m = /\/pages\/([^/?#]+)/i.exec(op.resourceLocation || '');
+      return { operation: op, newPageId: m ? decodeURIComponent(m[1]) : '' };
+    }
+    if (st === 'failed') {
+      throw new GraphError(500, op?.error?.message || 'Kopieren der Seite fehlgeschlagen', JSON.stringify(op));
+    }
+    await pause(500);
+  }
+  throw new Error('Zeitüberschreitung beim Kopieren der Seite');
+}
+
+/** Seite verschieben: erst vollständig kopieren, danach Original löschen. */
+export async function movePage(pageId, targetSectionId) {
+  const copied = await copyPageToSection(pageId, targetSectionId);
+  await deletePage(pageId);
+  return copied;
+}
+
+/** Seiten online suchen (erst ?search=, bei 4xx-Fehler Fallback auf Titel-Filter). */
+export async function searchPages(query) {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const fields = '$select=id,title,createdDateTime,lastModifiedDateTime,level,order&$expand=parentSection($select=id,displayName),parentNotebook($select=id,displayName)&$top=50';
+  let data;
+  try {
+    data = await json(`/pages?search=${encodeURIComponent(q)}&${fields}`);
+  } catch (e) {
+    if (!(e instanceof GraphError) || e.status < 400 || e.status >= 500) throw e;
+    const escaped = q.toLowerCase().replace(/'/g, "''");
+    const filter = encodeURIComponent(`contains(tolower(title),'${escaped}')`);
+    data = await json(`/pages?$filter=${filter}&${fields}`);
+  }
+  return (data?.value || []).map((p) => ({
+    pageId: p.id,
+    title: p.title || 'Ohne Titel',
+    sectionId: p.parentSection?.id || '',
+    sectionName: p.parentSection?.displayName || '',
+    notebookId: p.parentNotebook?.id || '',
+    notebookName: p.parentNotebook?.displayName || '',
+    modified: p.lastModifiedDateTime || '',
+    level: p.level || 0,
+    order: p.order ?? 0,
+    snippet: { before: '', match: '', after: '' },
+    source: 'online',
+  }));
 }
 
 export async function deletePage(pageId) {

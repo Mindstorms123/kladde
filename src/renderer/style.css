@@ -58,6 +58,25 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .status { color: var(--grau); font-size: 13px; min-width: 9em; text-align: right; }
 .status.fehler { color: var(--gefahr); }
 #speichern:not(:disabled) { background: var(--akzent); color: #fff; }
+.warteschlange { background: #f3e4b8; border: 1px solid #d1b567; color: #5c4300; font-size: 13px; font-weight: 600; }
+.warteschlange.versteckt { display: none; }
+
+/* Globale Suche */
+.suche-box { position: relative; min-width: 220px; flex: 0 1 280px; }
+#suche { width: 100%; border: 1px solid var(--linie); border-radius: 6px; padding: 5px 9px; background: var(--blatt); min-height: 32px; }
+.suche-ergebnisse {
+  position: absolute; top: calc(100% + 4px); left: 0; width: 420px; max-width: 85vw; max-height: 60vh;
+  overflow: auto; background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); z-index: 40; padding: 4px;
+}
+.suche-ergebnisse.versteckt { display: none; }
+.suche-treffer { display: block; width: 100%; text-align: left; padding: 8px 10px; border-radius: 6px; min-height: 0; }
+.suche-treffer + .suche-treffer { margin-top: 2px; }
+.suche-treffer .st-titel { font-weight: 600; display: block; }
+.suche-treffer .st-pfad { font-size: 12px; color: var(--grau); display: block; margin-top: 1px; }
+.suche-treffer .st-text { font-size: 12.5px; color: var(--tinte); display: block; margin-top: 3px; line-height: 1.35; }
+.suche-treffer mark { background: #ffe47a; color: inherit; padding: 0 2px; border-radius: 2px; }
+.suche-leer { padding: 10px 12px; color: var(--grau); font-size: 13px; }
 
 .farbe { width: 30px; padding: 0; display: grid; place-items: center; }
 .farbe::before { content: ""; width: 16px; height: 16px; border-radius: 50%; background: var(--c); }
@@ -86,6 +105,7 @@ body.leiste-zu .baum, body.leiste-zu .seiten { visibility: hidden; border: 0; }
 .baum .inner { padding-left: 14px; }
 .abschnitt { display: block; width: 100%; text-align: left; padding: 5px 8px 5px 26px; border-radius: 6px; min-height: 0; }
 .abschnitt.aktiv { background: var(--tinte); color: var(--blatt); }
+.abschnitt.drop-ziel { outline: 2px dashed var(--akzent); background: var(--papier-2); }
 .baum .hinweis { color: var(--grau); padding: 10px; }
 
 .seiten-kopf { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--linie); }
@@ -137,7 +157,26 @@ body.leiste-zu .baum, body.leiste-zu .seiten { visibility: hidden; border: 0; }
 .kl-outline td, .kl-outline th { border: 1px solid #a3a3a3; padding: 2px 6px; vertical-align: top; }
 .kl-ink-replaced { visibility: hidden; }
 [data-kl-hidden] { display: none; }
-.kl-attachment { display: inline-block; padding: 2px 8px; border: 1px solid var(--linie); border-radius: 12px; background: var(--papier); font-family: var(--schrift-ui); font-size: 12px; }
+.kl-attachment { display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px; border: 1px solid var(--linie); border-radius: 12px; background: var(--papier); font-family: var(--schrift-ui); font-size: 12px; vertical-align: middle; }
+.kl-attachment button { min-height: 22px; padding: 1px 6px; border-radius: 10px; font-size: 12px; }
+.kl-attachment .kl-attachment-save { border-left: 1px solid var(--linie); border-radius: 0 10px 10px 0; padding: 1px 5px; }
+
+/* Kontextmenü & Zielabschnitt-Dialog */
+.kontext-menue {
+  position: fixed; z-index: 60; min-width: 190px; padding: 4px;
+  background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(0,0,0,.22);
+}
+.kontext-menue.versteckt { display: none; }
+.kontext-menue button { display: block; width: 100%; text-align: left; padding: 6px 10px; min-height: 0; border-radius: 5px; }
+.kontext-menue button.gefahr-punkt { color: var(--gefahr); }
+.kontext-menue hr { border: 0; border-top: 1px solid var(--linie); margin: 4px 0; }
+.ziel-baum { max-height: 50vh; overflow: auto; border: 1px solid var(--linie); border-radius: 8px; padding: 6px; min-width: 320px; background: var(--papier); }
+.ziel-baum .ziel-gruppe { padding-left: 14px; }
+.ziel-baum .ziel-buch { font-weight: 600; padding: 4px 6px; }
+.ziel-baum .ziel-untergruppe { font-weight: 500; padding: 3px 6px; color: var(--grau); }
+.ziel-baum .ziel-abschnitt { display: block; width: 100%; text-align: left; padding: 5px 10px; border-radius: 6px; min-height: 0; }
+.ziel-baum .ziel-abschnitt.aktiv { background: var(--tinte); color: var(--blatt); }
 
 /* Aufgaben (OneNote-Tag „to-do“) */
 [data-tag^="to-do"] { position: relative; padding-left: 22px; }

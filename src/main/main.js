@@ -1,5 +1,5 @@
 // Kladde – Hauptprozess
-import { app, BrowserWindow, ipcMain, protocol, shell, Menu } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, shell, Menu, dialog } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getConfig, setConfig } from './config.js';
@@ -8,6 +8,9 @@ import * as realGraph from './graph.js';
 import * as demo from './demo.js';
 import fs from 'node:fs';
 import * as store from './store.js';
+import { sanitizeFilename } from './filename.js';
+import { searchIndexEntries, mergeSearchResults } from './search-logic.js';
+import { isModifiedConflict, formatConflictTitle } from './queue-logic.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER = path.join(here, '..', 'renderer');
@@ -123,6 +126,50 @@ function wrap(fn) {
 
 const isOffline = (e) => e?.code === 'OFFLINE';
 
+function sectionMapFromTree() {
+  const tree = store.readJSON('baum', 'baum')?.data || [];
+  const map = new Map();
+  const walk = (node, nb) => {
+    for (const s of node.sections || []) {
+      map.set(s.id, { sectionName: s.name, notebookId: nb.id, notebookName: nb.name });
+    }
+    for (const g of node.groups || []) walk(g, nb);
+  };
+  for (const nb of tree) walk(nb, nb);
+  return map;
+}
+
+function overlayQueuedTitles(list) {
+  return (list || []).map((p) => {
+    const q = store.readQueueItem(p.id);
+    return q ? { ...p, title: q.title || p.title } : p;
+  });
+}
+
+function indexPage({ pageId, title, html, sectionId, modified }) {
+  const secInfo = sectionId ? sectionMapFromTree().get(sectionId) : null;
+  const docTitle = title || (/<title>([\s\S]*?)<\/title>/i.exec(html || '')?.[1] || '');
+  store.updateSearchIndex({
+    pageId,
+    title: docTitle,
+    html,
+    sectionId: sectionId || '',
+    sectionName: secInfo?.sectionName || '',
+    notebookId: secInfo?.notebookId || '',
+    notebookName: secInfo?.notebookName || '',
+    modified: modified || '',
+  });
+}
+
+async function loadResourceCached(resId) {
+  let blob = store.readBlob('res', resId);
+  if (!blob) {
+    blob = await graph.resource(resId);
+    store.writeBlob('res', resId, blob);
+  }
+  return blob;
+}
+
 function registerIpc() {
   ipcMain.handle('config:get', wrap(async () => getConfig()));
   ipcMain.handle('config:set', wrap(async (patch) => {
@@ -165,28 +212,57 @@ function registerIpc() {
   ipcMain.handle('onenote:pages', wrap(async (sectionId, { refresh = false } = {}) => {
     if (!refresh) {
       const cached = store.readJSON('seitenliste', sectionId);
-      if (cached) return { data: cached.data, cachedAt: cached.at, fromCache: true };
+      if (cached) return { data: overlayQueuedTitles(cached.data), cachedAt: cached.at, fromCache: true };
     }
     try {
       const data = await graph.pages(sectionId);
       store.writeJSON('seitenliste', sectionId, { at: Date.now(), data });
-      return { data, cachedAt: Date.now(), fromCache: false };
+      return { data: overlayQueuedTitles(data), cachedAt: Date.now(), fromCache: false };
     } catch (e) {
       const cached = store.readJSON('seitenliste', sectionId);
-      if (isOffline(e) && cached) return { data: cached.data, cachedAt: cached.at, fromCache: true, offline: true };
+      if (isOffline(e) && cached) return { data: overlayQueuedTitles(cached.data), cachedAt: cached.at, fromCache: true, offline: true };
       throw e;
     }
   }));
 
   // Seite: immer frisch laden (IDs ändern sich nach Änderungen); Zwischenspeicher nur offline
   ipcMain.handle('onenote:page', wrap(async (pageId) => {
+    const queued = store.readQueueItem(pageId);
+    const cached = store.readJSON('seite', pageId);
+    if (queued) {
+      return {
+        data: { html: queued.currentHtml, inkml: cached?.data?.inkml || '' },
+        baseHtml: queued.baseHtml,
+        baseModified: queued.baseModified,
+        baseInk: queued.baseInk,
+        modified: queued.baseModified,
+        sectionId: queued.sectionId || cached?.sectionId || '',
+        queued: true,
+        fromCache: true,
+        offline: demo.enabled ? demo.isOffline() : false,
+      };
+    }
     try {
-      const data = await graph.pageContent(pageId);
-      store.writeJSON('seite', pageId, { at: Date.now(), data });
-      return { data, cachedAt: Date.now(), fromCache: false };
+      const [data, meta] = await Promise.all([
+        graph.pageContent(pageId),
+        graph.pageMeta(pageId).catch((e) => { if (isOffline(e)) throw e; return null; }),
+      ]);
+      const modified = meta?.modified || '';
+      const sectionId = meta?.sectionId || '';
+      store.writeJSON('seite', pageId, { at: Date.now(), data, modified, sectionId });
+      indexPage({ pageId, title: meta?.title, html: data.html, sectionId, modified });
+      return { data, modified, sectionId, cachedAt: Date.now(), fromCache: false };
     } catch (e) {
-      const cached = store.readJSON('seite', pageId);
-      if (isOffline(e) && cached) return { data: cached.data, cachedAt: cached.at, fromCache: true, offline: true };
+      if (isOffline(e) && cached) {
+        return {
+          data: cached.data,
+          modified: cached.modified || '',
+          sectionId: cached.sectionId || '',
+          cachedAt: cached.at,
+          fromCache: true,
+          offline: true,
+        };
+      }
       throw e;
     }
   }));
@@ -196,13 +272,158 @@ function registerIpc() {
     await graph.patchPage(pageId, commands, binaries);
     return null;
   }));
-  ipcMain.handle('onenote:createPage', wrap((sectionId, title) => graph.createPage(sectionId, title)));
+  ipcMain.handle('onenote:createPage', wrap(async (sectionId, title) => {
+    const p = await graph.createPage(sectionId, title);
+    indexPage({ pageId: p.id, title: p.title, html: '', sectionId, modified: p.modified });
+    return p;
+  }));
   ipcMain.handle('onenote:deletePage', wrap(async (pageId) => {
     await graph.deletePage(pageId);
     store.removeJSON('seite', pageId);
     store.removeJSON('stift', pageId);
+    store.removeQueueItem(pageId);
+    store.removeSearchIndex(pageId);
+  }));
+  ipcMain.handle('onenote:copyPage', wrap(async (pageId, targetSectionId) => {
+    const res = await graph.copyPageToSection(pageId, targetSectionId);
+    if (res.newPageId) {
+      const ink = store.readJSON('stift', pageId);
+      if (ink?.groups && Object.keys(ink.groups).length) store.writeJSON('stift', res.newPageId, ink);
+    }
+    store.removeJSON('seitenliste', targetSectionId);
+    return res;
+  }));
+  ipcMain.handle('onenote:movePage', wrap(async (pageId, targetSectionId) => {
+    const ink = store.readJSON('stift', pageId);
+    const res = await graph.movePage(pageId, targetSectionId);
+    if (res.newPageId && ink?.groups && Object.keys(ink.groups).length) {
+      store.writeJSON('stift', res.newPageId, ink);
+    }
+    store.removeJSON('seite', pageId);
+    store.removeJSON('stift', pageId);
+    store.removeQueueItem(pageId);
+    store.removeSearchIndex(pageId);
+    store.removeJSON('seitenliste', targetSectionId);
+    return res;
   }));
   ipcMain.handle('onenote:createSection', wrap((notebookId, name) => graph.createSection(notebookId, name)));
+
+  ipcMain.handle('onenote:search', wrap(async (query) => {
+    const q = String(query || '').trim();
+    if (!q) return { results: [], offline: false };
+    const secMap = sectionMapFromTree();
+    const entries = store.readSearchIndex().map((e) => {
+      const info = e.sectionId ? secMap.get(e.sectionId) : null;
+      return {
+        ...e,
+        sectionName: e.sectionName || info?.sectionName || '',
+        notebookId: e.notebookId || info?.notebookId || '',
+        notebookName: e.notebookName || info?.notebookName || '',
+      };
+    });
+    const local = searchIndexEntries(entries, q);
+    try {
+      const onlineRaw = await graph.searchPages(q);
+      const online = onlineRaw.map((r) => {
+        const info = r.sectionId ? secMap.get(r.sectionId) : null;
+        return {
+          ...r,
+          sectionName: r.sectionName || info?.sectionName || '',
+          notebookId: r.notebookId || info?.notebookId || '',
+          notebookName: r.notebookName || info?.notebookName || '',
+        };
+      });
+      return { results: mergeSearchResults(online, local), offline: false };
+    } catch (e) {
+      if (isOffline(e)) return { results: local, offline: true };
+      throw e;
+    }
+  }));
+
+  // Offline-Warteschlange
+  ipcMain.handle('queue:list', wrap(async () => store.listQueue().map((q) => ({
+    pageId: q.pageId,
+    sectionId: q.sectionId,
+    title: q.title,
+    baseModified: q.baseModified,
+    baseHtml: q.baseHtml,
+    currentHtml: q.currentHtml,
+    baseInk: q.baseInk,
+    inkAfter: q.inkAfter,
+    updatedAt: q.updatedAt,
+  }))));
+  ipcMain.handle('queue:save', wrap(async (entry, binaries = []) => {
+    const saved = store.writeQueueItem(entry.pageId, entry, binaries);
+    store.writeJSON('stift', entry.pageId, saved.inkAfter);
+    indexPage({ pageId: saved.pageId, title: saved.title, html: saved.currentHtml, sectionId: saved.sectionId });
+    return { count: store.listQueue().length };
+  }));
+  ipcMain.handle('queue:commitPatch', wrap(async (pageId, textCommands = []) => {
+    const q = store.readQueueItem(pageId);
+    if (!q) return { skipped: true };
+    let remoteMeta = null;
+    try {
+      remoteMeta = await graph.pageMeta(pageId);
+    } catch (e) {
+      if (e?.status === 404) remoteMeta = null;
+      else throw e;
+    }
+    if (isModifiedConflict(q.baseModified, remoteMeta ? remoteMeta.modified : null)) {
+      return { conflict: true, remoteModified: remoteMeta?.modified || null };
+    }
+    const binaries = store.readQueueBinaries(pageId, q.binaryMeta);
+    const commands = [...textCommands, ...(q.inkCommands || [])];
+    if (commands.length) await graph.patchPage(pageId, commands, binaries);
+    store.writeJSON('stift', pageId, q.inkAfter);
+    store.removeQueueItem(pageId);
+    try {
+      const [data, meta] = await Promise.all([graph.pageContent(pageId), graph.pageMeta(pageId)]);
+      store.writeJSON('seite', pageId, { at: Date.now(), data, modified: meta.modified, sectionId: meta.sectionId });
+      indexPage({ pageId, title: meta.title, html: data.html, sectionId: meta.sectionId, modified: meta.modified });
+    } catch {
+      store.removeJSON('seite', pageId);
+      indexPage({ pageId, title: q.title, html: q.currentHtml, sectionId: q.sectionId });
+    }
+    return { conflict: false, synced: true };
+  }));
+  ipcMain.handle('queue:commitConflictCopy', wrap(async (pageId, sectionId, copyTitle, copyHtml, binaries = [], inkAfter = { groups: {} }) => {
+    const q = store.readQueueItem(pageId);
+    const targetSection = sectionId || q?.sectionId;
+    if (!targetSection) throw new Error('Zielabschnitt für die Offline-Kopie fehlt');
+    const title = copyTitle || formatConflictTitle(q?.title || '');
+    const newPage = await graph.createPageWithContent(targetSection, title, copyHtml, binaries);
+    store.writeJSON('stift', newPage.id, inkAfter);
+    store.writeJSON('stift', pageId, q?.baseInk || { groups: {} });
+    store.removeQueueItem(pageId);
+    indexPage({ pageId: newPage.id, title: newPage.title, html: copyHtml, sectionId: targetSection, modified: newPage.modified });
+    store.removeJSON('seitenliste', targetSection);
+    return { newPage };
+  }));
+
+  // Anhänge öffnen / speichern
+  ipcMain.handle('attachment:open', wrap(async (resId, filename) => {
+    if (!resId) throw new Error('Ressourcen-ID fehlt');
+    const blob = await loadResourceCached(resId);
+    const safeName = sanitizeFilename(filename);
+    const dir = path.join(app.getPath('temp'), 'kladde-anhaenge');
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, safeName);
+    if (!path.resolve(target).startsWith(path.resolve(dir) + path.sep)) {
+      throw new Error('Ungültiger Dateipfad');
+    }
+    fs.writeFileSync(target, blob.data);
+    const openError = await shell.openPath(target);
+    return { path: target, name: safeName, openError: openError || '' };
+  }));
+  ipcMain.handle('attachment:saveAs', wrap(async (resId, filename) => {
+    if (!resId) throw new Error('Ressourcen-ID fehlt');
+    const blob = await loadResourceCached(resId);
+    const safeName = sanitizeFilename(filename);
+    const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: safeName });
+    if (canceled || !filePath) return { saved: false };
+    fs.writeFileSync(filePath, blob.data);
+    return { saved: true, path: filePath, name: path.basename(filePath) };
+  }));
 
   // Lokale Stift-Daten (Vektoren der von Kladde erzeugten Zeichnungen)
   ipcMain.handle('ink:load', wrap(async (pageId) => store.readJSON('stift', pageId) || { groups: {} }));
@@ -214,7 +435,14 @@ function registerIpc() {
     platform: process.env.XDG_SESSION_TYPE || '',
     ozone: app.commandLine.getSwitchValue('ozone-platform') || 'auto',
     electron: process.versions.electron,
+    demo: demo.enabled,
   })));
+
+  if (demo.enabled) {
+    ipcMain.handle('demo:setOffline', wrap(async (v) => demo.setOffline(v)));
+    ipcMain.handle('demo:getOffline', wrap(async () => demo.isOffline()));
+    ipcMain.handle('demo:touchPage', wrap(async (pageId, modified) => demo.touchPage(pageId, modified)));
+  }
 }
 
 function registerProtocol() {
@@ -223,16 +451,12 @@ function registerProtocol() {
     const u = new URL(req.url);
     const id = decodeURIComponent(u.pathname.replace(/^\//, ''));
     if (u.hostname !== 'r' || !id) return new Response('Nicht gefunden', { status: 404 });
-    let blob = store.readBlob('res', id);
-    if (!blob) {
-      try {
-        blob = await graph.resource(id);
-        store.writeBlob('res', id, blob);
-      } catch (e) {
-        return new Response(e.message, { status: e.status || 502 });
-      }
+    try {
+      const blob = await loadResourceCached(id);
+      return new Response(blob.data, { headers: { 'Content-Type': blob.type, 'Cache-Control': 'max-age=86400' } });
+    } catch (e) {
+      return new Response(e.message, { status: e.status || 502 });
     }
-    return new Response(blob.data, { headers: { 'Content-Type': blob.type, 'Cache-Control': 'max-age=86400' } });
   });
 }
 

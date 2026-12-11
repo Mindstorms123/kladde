@@ -4,6 +4,7 @@ import { parseInkML } from './ink/inkml.js';
 import { clusterStrokes, strokesBounds, renderStrokesToPNG } from './ink/render.js';
 import {
   diffContainer, titleCommand, newOutlineCommand, newInkCommand, replaceInkCommand, deleteInkCommand,
+  blocksOfContainer, escapeText,
 } from './patch.js';
 
 const RES_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
@@ -41,15 +42,39 @@ function sanitize(root) {
         child.setAttribute('draggable', 'false');
       }
       if (child.tagName === 'OBJECT') {
-        // Dateianhang: nicht einbetten, sondern als Hinweis anzeigen
+        // Dateianhang: nicht einbetten, sondern als interaktiven Chip anzeigen
         const name = child.getAttribute('data-attachment') || 'Anhang';
+        const origData = child.getAttribute('data') || '';
+        const m = RES_RE.exec(origData);
+        const resId = m ? decodeURIComponent(m[1]) : '';
+        if (resId) child.setAttribute('data-kl-res', resId);
+        if (origData) child.setAttribute('data-kl-orig-data', origData);
         child.removeAttribute('data');
         child.setAttribute('data-kl-hidden', '');
+
         const chip = document.createElement('span');
         chip.className = 'kl-attachment';
         chip.setAttribute('data-kladde-ui', '');
         chip.setAttribute('contenteditable', 'false');
-        chip.textContent = `📎 ${name}`;
+        if (resId) chip.setAttribute('data-kl-res', resId);
+        chip.setAttribute('data-kl-name', name);
+
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'kl-attachment-open';
+        openBtn.title = resId ? `Anhang öffnen: ${name}` : name;
+        openBtn.textContent = `📎 ${name}`;
+        if (!resId) openBtn.disabled = true;
+
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'kl-attachment-save';
+        saveBtn.title = 'Speichern unter …';
+        saveBtn.setAttribute('aria-label', `${name} speichern unter`);
+        saveBtn.textContent = '↓';
+        if (!resId) saveBtn.disabled = true;
+
+        chip.append(openBtn, saveBtn);
         child.after(chip);
       }
       walk(child);
@@ -58,50 +83,53 @@ function sanitize(root) {
   walk(root);
 }
 
-/** Block für den Vergleich/Versand serialisieren (ohne unsere Hilfsattribute, ohne id). */
-function serialize(el) {
+const isAbs = (el) => /position\s*:\s*absolute/i.test(el.getAttribute('style') || '');
+const parseStylePx = (style, prop, fallback) => {
+  const m = new RegExp(`${prop}\\s*:\\s*(-?\\d+(?:\\.\\d+)?)px`, 'i').exec(style || '');
+  return m ? Number(m[1]) : fallback;
+};
+
+/** Klon eines Elements für exportCurrentHtml bereinigen (IDs bleiben erhalten). */
+function cleanExportNode(el) {
   const c = el.cloneNode(true);
-  const clean = (n) => {
+  const walk = (n) => {
     if (n.nodeType !== 1) return;
-    n.removeAttribute('id');
+    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced']) n.classList.remove(cls);
+    if (!n.getAttribute('class')) n.removeAttribute('class');
     n.removeAttribute('contenteditable');
     n.removeAttribute('data-kl-hidden');
     n.removeAttribute('draggable');
+    n.removeAttribute('data-kl-res');
     if (n.tagName === 'A') { n.removeAttribute('target'); n.removeAttribute('rel'); }
     if (n.hasAttribute('data-kl-orig-src')) { n.setAttribute('src', n.getAttribute('data-kl-orig-src')); n.removeAttribute('data-kl-orig-src'); }
+    if (n.hasAttribute('data-kl-orig-data')) { n.setAttribute('data', n.getAttribute('data-kl-orig-data')); n.removeAttribute('data-kl-orig-data'); }
     for (const k of [...n.querySelectorAll('[data-kladde-ui]')]) k.remove();
-    [...n.children].forEach(clean);
+    [...n.children].forEach(walk);
   };
-  clean(c);
-  return c.outerHTML;
+  walk(c);
+  return c;
 }
-
-function blocksOf(container) {
-  const out = [];
-  for (const node of [...container.childNodes]) {
-    if (node.nodeType === 3) {
-      if (node.textContent.trim()) out.push({ id: null, html: `<p>${node.textContent.replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]))}</p>` });
-      continue;
-    }
-    if (node.nodeType !== 1 || node.hasAttribute('data-kladde-ui')) continue;
-    if (node.tagName === 'BR') continue;
-    out.push({ id: node.getAttribute('id') || null, html: serialize(node) });
-  }
-  return out;
-}
-
-const isAbs = (el) => /position\s*:\s*absolute/i.test(el.getAttribute('style') || '');
 
 export class PageView {
-  constructor(scroller, { onDirty = () => {}, onModeChange = () => {} } = {}) {
+  constructor(scroller, {
+    onDirty = () => {},
+    onModeChange = () => {},
+    onAttachmentOpen = () => {},
+    onAttachmentSaveAs = () => {},
+    onAttachmentMenu = () => {},
+  } = {}) {
     this.scroller = scroller;
     this.onDirty = onDirty;
     this.onModeChange = onModeChange;
+    this.onAttachmentOpen = onAttachmentOpen;
+    this.onAttachmentSaveAs = onAttachmentSaveAs;
+    this.onAttachmentMenu = onAttachmentMenu;
     this.mode = 'text';
     this.autoPen = true;
     this.tool = { kind: 'pen', color: '#1d2a44', width: 2.2 };
     this.page = null;
     this._dirtyText = false;
+    this._hasOfflineInk = false;
     document.execCommand('defaultParagraphSeparator', false, 'p');
   }
 
@@ -112,21 +140,27 @@ export class PageView {
     this.scroller.replaceChildren();
     this.page = null;
     this._dirtyText = false;
+    this._hasOfflineInk = false;
   }
 
   /**
-   * @param meta {id,title}
+   * @param meta {id,title,modified}
    * @param content {html, inkml}
    * @param localInk {groups:{[gid]:{strokes,left,top,width,height}}}
-   * @param readOnly offline/zwischengespeichert
+   * @param opts { readOnly, baseHtml, baseInk, modified, queued }
    */
-  show(meta, content, localInk, { readOnly = false } = {}) {
+  show(meta, content, localInk, { readOnly = false, baseHtml = null, baseInk = null, modified = '', queued = false } = {}) {
     this.clear();
     this.meta = meta;
     this.readOnly = readOnly;
+    this.baseHtml = baseHtml ?? (content.html || '');
+    this.baseModified = modified || meta?.modified || '';
+
     const doc = new DOMParser().parseFromString(content.html || '', 'text/html');
+    const baseDoc = baseHtml ? new DOMParser().parseFromString(baseHtml, 'text/html') : doc;
     const title = doc.querySelector('title')?.textContent ?? meta.title ?? '';
-    this.originalTitle = title;
+    this.originalTitle = baseDoc.querySelector('title')?.textContent ?? meta.title ?? '';
+    this.createdMeta = baseDoc.querySelector('meta[name="created"]')?.getAttribute('content') || '';
 
     const page = document.createElement('div');
     page.className = 'kl-page';
@@ -140,7 +174,7 @@ export class PageView {
     titleInput.readOnly = readOnly;
     titleInput.addEventListener('beforeinput', (e) => { if (this.saving) e.preventDefault(); });
     titleInput.addEventListener('input', () => this._markDirty());
-    const date = doc.querySelector('meta[name="created"]')?.getAttribute('content');
+    const date = doc.querySelector('meta[name="created"]')?.getAttribute('content') || this.createdMeta;
     const dateEl = document.createElement('div');
     dateEl.className = 'kl-date';
     if (date) dateEl.textContent = new Date(date).toLocaleString('de-DE', { dateStyle: 'full', timeStyle: 'short' });
@@ -157,26 +191,51 @@ export class PageView {
     this.page = page;
     this.contentEl = contentEl;
 
+    // Basis-Container aus baseDoc sammeln, falls ein Offline-Stand neu geladen wird
+    const baseContainers = new Map();
+    for (const bEl of [...(baseDoc.body?.children || [])]) {
+      if (bEl.tagName !== 'DIV') continue;
+      const dId = bEl.getAttribute('data-id') || '';
+      if (dId.startsWith('kl-inkbox-') || dId.startsWith('kl-text-')) continue;
+      const t = bEl.getAttribute('id') || (dId ? `#${dId}` : null);
+      if (t) baseContainers.set(t, blocksOfContainer(bEl));
+    }
+
     // Container (Outlines) bestimmen und Ausgangszustand merken
     this.containers = [];
+    this.newOutlines = [];
     for (const el of [...contentEl.children]) {
       if (el.tagName === 'DIV') {
-        const target = el.getAttribute('id') || (el.getAttribute('data-id') ? `#${el.getAttribute('data-id')}` : null);
+        const dataId = el.getAttribute('data-id') || '';
+        if (dataId.startsWith('kl-inkbox-')) continue; // Zeichnungen
+        if (dataId.startsWith('kl-text-')) {
+          el.classList.add('kl-outline', 'kl-new');
+          if (!readOnly) el.setAttribute('contenteditable', 'true');
+          const style = el.getAttribute('style') || '';
+          this.newOutlines.push({
+            el,
+            dataId,
+            left: parseStylePx(style, 'left', 48),
+            top: parseStylePx(style, 'top', 120),
+          });
+          continue;
+        }
+        const target = el.getAttribute('id') || (dataId ? `#${dataId}` : null);
         if (!target) continue;
-        if ((el.getAttribute('data-id') || '').startsWith('kl-inkbox-')) continue; // Zeichnungen
         el.classList.add('kl-outline');
         if (!isAbs(el)) el.classList.add('kl-flow');
         if (!readOnly) el.setAttribute('contenteditable', 'true');
-        this.containers.push({ el, target, original: blocksOf(el) });
+        const original = baseHtml ? (baseContainers.get(target) || []) : blocksOfContainer(el);
+        this.containers.push({ el, target, original });
       } else if (el.tagName === 'IMG') {
         el.classList.add('kl-free-img');
       }
     }
-    this.newOutlines = [];
 
     contentEl.addEventListener('beforeinput', (e) => { if (this.saving) e.preventDefault(); });
     contentEl.addEventListener('input', () => this._markDirty());
     contentEl.addEventListener('click', (e) => this._onContentClick(e));
+    contentEl.addEventListener('contextmenu', (e) => this._onContentContextMenu(e));
     contentEl.addEventListener('change', () => this._markDirty());
     page.addEventListener('pointerdown', (e) => this._onPagePointerDown(e), true);
     page.addEventListener('pointermove', (e) => this._onPenHover(e), true);
@@ -193,13 +252,25 @@ export class PageView {
       console.warn('InkML nicht lesbar', e);
     }
 
-    this.localInk = { groups: { ...(localInk?.groups || {}) } };
+    const baseGroups = {};
+    const rawBaseInk = baseInk?.groups || (!queued ? localInk?.groups : {}) || {};
+    for (const [gid, g] of Object.entries(rawBaseInk)) {
+      const img = baseDoc.body?.querySelector(`img[data-id="kl-ink-${CSS.escape(gid)}"]`);
+      if (img) baseGroups[gid] = g;
+    }
+    this.localInk = { groups: baseGroups };
+
     const strokes = [];
-    for (const [gid, g] of Object.entries(this.localInk.groups)) {
+    for (const [gid, g] of Object.entries(localInk?.groups || {})) {
       const img = contentEl.querySelector(`img[data-id="kl-ink-${CSS.escape(gid)}"]`);
-      if (!img) { delete this.localInk.groups[gid]; continue; }
-      img.classList.add('kl-ink-replaced');
-      for (const s of g.strokes) strokes.push({ ...s, groupId: gid });
+      if (!img && !queued) continue;
+      if (img) img.classList.add('kl-ink-replaced');
+      const hasBase = !!this.localInk.groups[gid];
+      for (const s of g.strokes) strokes.push(hasBase ? { ...s, groupId: gid } : { ...s, groupId: undefined });
+      if (!hasBase && g.strokes.length) this._hasOfflineInk = true;
+    }
+    if (queued && Object.keys(this.localInk.groups).length !== Object.keys(localInk?.groups || {}).length) {
+      this._hasOfflineInk = true;
     }
     this.editInk = new InkLayer(page, { scroller: this.scroller, onChange: () => this._markDirty() });
     this.editInk.setStrokes(strokes);
@@ -262,6 +333,27 @@ export class PageView {
   }
 
   _onContentClick(e) {
+    // Anhänge öffnen oder speichern (auch wenn schreibgeschützt, im Textmodus)
+    const saveBtn = e.target.closest?.('.kl-attachment-save');
+    if (saveBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const chip = saveBtn.closest('.kl-attachment');
+      const resId = chip?.getAttribute('data-kl-res');
+      const name = chip?.getAttribute('data-kl-name') || 'Anhang';
+      if (resId) this.onAttachmentSaveAs(resId, name);
+      return;
+    }
+    const chip = e.target.closest?.('.kl-attachment');
+    if (chip && this.mode === 'text') {
+      e.preventDefault();
+      e.stopPropagation();
+      const resId = chip.getAttribute('data-kl-res');
+      const name = chip.getAttribute('data-kl-name') || 'Anhang';
+      if (resId) this.onAttachmentOpen(resId, name);
+      return;
+    }
+
     if (this.readOnly || this.mode !== 'text') return;
     // Aufgaben-Kästchen umschalten
     const tagged = e.target.closest?.('[data-tag]');
@@ -281,14 +373,26 @@ export class PageView {
     }
   }
 
+  _onContentContextMenu(e) {
+    const chip = e.target.closest?.('.kl-attachment');
+    if (!chip) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const resId = chip.getAttribute('data-kl-res');
+    const name = chip.getAttribute('data-kl-name') || 'Anhang';
+    if (resId) this.onAttachmentMenu(resId, name, e.clientX, e.clientY);
+  }
+
   addOutline(left, top) {
     const div = document.createElement('div');
+    const dataId = `kl-text-${uid()}`;
     div.className = 'kl-outline kl-new';
+    div.setAttribute('data-id', dataId);
     div.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:600px`;
     div.setAttribute('contenteditable', 'true');
     div.innerHTML = '<p><br></p>';
     this.contentEl.append(div);
-    this.newOutlines.push({ el: div, dataId: `kl-text-${uid()}`, left, top });
+    this.newOutlines.push({ el: div, dataId, left, top });
     const range = document.createRange();
     range.setStart(div.firstChild, 0);
     const sel = getSelection();
@@ -323,29 +427,53 @@ export class PageView {
     this._markDirty();
   }
 
+  /** Aktuellen Bearbeitungsstand als OneNote-HTML exportieren (IDs bleiben für den Offline-Diff erhalten). */
+  exportCurrentHtml() {
+    const title = escapeText(this.titleInput?.value.trim() || '');
+    const meta = this.createdMeta ? `<meta name="created" content="${escapeText(this.createdMeta)}" />` : '';
+    const parts = [];
+    for (const el of [...this.contentEl.children]) {
+      if (el.nodeType !== 1 || el.hasAttribute('data-kladde-ui')) continue;
+      if (el.classList.contains('kl-new')) {
+        if (!el.textContent.trim() && !el.querySelector('img')) continue;
+        const o = this.newOutlines.find((x) => x.el === el);
+        const clone = cleanExportNode(el);
+        if (o) {
+          clone.setAttribute('data-id', o.dataId);
+          clone.setAttribute('style', `position:absolute;left:${Math.round(o.left)}px;top:${Math.round(o.top)}px;width:${Math.round(el.offsetWidth || 600)}px`);
+        }
+        parts.push(clone.outerHTML);
+        continue;
+      }
+      parts.push(cleanExportNode(el).outerHTML);
+    }
+    return `<!DOCTYPE html><html><head><title>${title}</title>${meta}</head><body data-absolute-enabled="true">${parts.join('\n')}</body></html>`;
+  }
+
   /** Befehle und Bilddaten zum Speichern zusammenstellen. */
   async buildSave() {
-    const commands = [];
+    const textCommands = [];
+    const inkCommands = [];
     const binaries = [];
-    commands.push(...titleCommand(this.originalTitle, this.titleInput.value.trim()));
+    textCommands.push(...titleCommand(this.originalTitle, this.titleInput.value.trim()));
 
     for (const c of this.containers) {
-      commands.push(...diffContainer(c.target, c.original, blocksOf(c.el)));
+      textCommands.push(...diffContainer(c.target, c.original, blocksOfContainer(c.el)));
     }
     for (const o of this.newOutlines) {
       if (!o.el.isConnected) continue;
-      const html = blocksOf(o.el).map((b) => b.html).join('');
+      const html = blocksOfContainer(o.el).map((b) => b.html).join('');
       if (!o.el.textContent.trim() && !o.el.querySelector('img')) continue;
-      commands.push(newOutlineCommand({ dataId: o.dataId, left: o.left, top: o.top, width: o.el.offsetWidth || 600, html }));
+      textCommands.push(newOutlineCommand({ dataId: o.dataId, left: o.left, top: o.top, width: o.el.offsetWidth || 600, html }));
     }
 
-    const textChanged = commands.length > 0;
+    const textChanged = textCommands.length > 0;
 
-    // Zeichnungen: bestehende Gruppen aktualisieren, neue Striche möglichst an eine passende Gruppe anhängen
+    // Zeichnungen: bestehende Basis-Gruppen aktualisieren, neue Striche möglichst an eine passende Gruppe anhängen
     // (das Bild kann nur nach rechts/unten wachsen, weil das positionierte div nicht verschoben werden kann)
     const groupsAfter = {};
     const savedIds = new Set();
-    if (this._inkDirty()) {
+    if (this._inkDirty() || this._hasOfflineInk) {
       const strokes = this.editInk.getStrokes();
       const byGroup = new Map();
       const fresh = [];
@@ -389,11 +517,11 @@ export class PageView {
         }
       }
       for (const [gid, f] of final) {
-        if (f.existed && !f.strokes.length) { commands.push(deleteInkCommand(gid)); continue; }
+        if (f.existed && !f.strokes.length) { inkCommands.push(deleteInkCommand(gid)); continue; }
         if (f.changed) {
           const part = f.existed ? `ink${gid}${uid().slice(0, 6)}` : `ink${gid}`;
           binaries.push({ name: part, type: 'image/png', data: await pngBytes(f.strokes, f.bounds) });
-          commands.push(f.existed
+          inkCommands.push(f.existed
             ? replaceInkCommand({ groupId: gid, partName: part, width: f.bounds.width, height: f.bounds.height })
             : newInkCommand({ groupId: gid, partName: part, ...f.bounds }));
         }
@@ -402,7 +530,20 @@ export class PageView {
     } else {
       Object.assign(groupsAfter, this.localInk.groups);
     }
-    return { commands, binaries, inkAfter: { groups: groupsAfter }, textChanged, savedIds };
+    const commands = [...textCommands, ...inkCommands];
+    return {
+      commands,
+      textCommands,
+      inkCommands,
+      binaries,
+      inkAfter: { groups: groupsAfter },
+      textChanged,
+      savedIds,
+      currentHtml: this.exportCurrentHtml(),
+      baseHtml: this.baseHtml,
+      baseModified: this.baseModified,
+      baseInk: this.localInk,
+    };
   }
 
   _inkDirty() {
@@ -412,6 +553,7 @@ export class PageView {
   /** Nach reinem Stift-Speichern: kein Neuladen, nur Gruppen übernehmen (währenddessen Gezeichnetes bleibt erhalten). */
   applyInkSaved(inkAfter, savedIds) {
     this.localInk = inkAfter;
+    this._hasOfflineInk = false;
     const groupOf = new Map();
     for (const [gid, g] of Object.entries(inkAfter.groups)) for (const s of g.strokes) groupOf.set(s.id, gid);
     const extras = [];
@@ -423,6 +565,39 @@ export class PageView {
     this.editInk.setStrokes(all);
     this._inkPending = extras.length > 0;
     this.onDirty(this.isDirty());
+  }
+
+  /** Nach Offline-Speichern: UI als gespeichert markieren, Ausgangszustand (baseHtml/localInk) aber unangetastet lassen. */
+  applyOfflineSaved(hasInkDiff) {
+    this._dirtyText = false;
+    this._inkPending = false;
+    this._hasOfflineInk = !!hasInkDiff;
+    this.editInk?.markSaved();
+    this.onDirty(false);
+  }
+
+  /** Zum ersten Vorkommen eines Suchbegriffs auf der Seite scrollen und kurz markieren. */
+  scrollToMatch(query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q || !this.contentEl) return false;
+    const walker = document.createTreeWalker(this.contentEl, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const idx = node.textContent.toLowerCase().indexOf(q);
+      if (idx >= 0) {
+        const range = document.createRange();
+        range.setStart(node, idx);
+        range.setEnd(node, idx + q.length);
+        const host = node.parentElement;
+        host?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        const sel = getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return true;
+      }
+      node = walker.nextNode();
+    }
+    return false;
   }
 
   /** Cursorposition merken (Container, Block, Zeichen), um sie nach dem Neuladen wiederherzustellen. */
@@ -467,6 +642,39 @@ export class PageView {
     sel.removeAllRanges();
     sel.addRange(range);
   }
+}
+
+/** Erzeugt HTML und PNG-Binärdaten für eine Offline-Kopie bei Änderungskonflikt. */
+export async function buildConflictCopyPayload(currentHtml, inkAfter, copyTitle) {
+  const doc = new DOMParser().parseFromString(currentHtml || '', 'text/html');
+  let titleEl = doc.querySelector('title');
+  if (!titleEl) {
+    titleEl = doc.createElement('title');
+    doc.head.append(titleEl);
+  }
+  titleEl.textContent = copyTitle;
+
+  for (const el of [...doc.body.querySelectorAll('[id]')]) el.removeAttribute('id');
+  for (const box of [...doc.body.querySelectorAll('div[data-id^="kl-inkbox-"]')]) box.remove();
+
+  const binaries = [];
+  for (const [gid, g] of Object.entries(inkAfter?.groups || {})) {
+    if (!g.strokes?.length) continue;
+    const part = `ink${gid}`;
+    binaries.push({ name: part, type: 'image/png', data: await pngBytes(g.strokes, g) });
+    const div = doc.createElement('div');
+    div.setAttribute('data-id', `kl-inkbox-${gid}`);
+    div.setAttribute('style', `position:absolute;left:${Math.round(g.left)}px;top:${Math.round(g.top)}px;width:${Math.round(g.width)}px`);
+    const img = doc.createElement('img');
+    img.setAttribute('data-id', `kl-ink-${gid}`);
+    img.setAttribute('src', `name:${part}`);
+    img.setAttribute('width', String(Math.round(g.width)));
+    img.setAttribute('height', String(Math.round(g.height)));
+    img.setAttribute('alt', 'Handschrift (Kladde)');
+    div.append(img);
+    doc.body.append(div);
+  }
+  return { copyHtml: `<!DOCTYPE html>${doc.documentElement.outerHTML}`, binaries };
 }
 
 function stripStroke(s) {

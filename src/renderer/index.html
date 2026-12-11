@@ -48,8 +48,14 @@
       <button id="redo" title="Wiederholen (Strg+Umschalt+Z)">↷</button>
     </div>
 
+    <div class="suche-box">
+      <input id="suche" type="search" placeholder="Alle Seiten durchsuchen (Strg+K)" aria-label="Alle Seiten durchsuchen">
+      <div id="suche-ergebnisse" class="suche-ergebnisse versteckt" role="listbox" aria-label="Suchergebnisse"></div>
+    </div>
+
     <div class="rechts">
       <span id="status" class="status" aria-live="polite"></span>
+      <button id="warteschlange" class="warteschlange versteckt" title="Offline-Änderungen warten auf Übertragung">⏳ <span id="warteschlange-anzahl">0</span></button>
       <button id="speichern" title="Speichern (Strg+S)" disabled>Speichern</button>
       <button id="sync" title="Aktualisieren (F5)">⟳</button>
       <button id="konto" title="Konto und Einstellungen">Konto</button>
@@ -125,6 +131,19 @@
       </div>
     </form>
   </dialog>
+
+  <dialog id="ziel-dialog">
+    <form method="dialog">
+      <h2 id="ziel-titel">Zielabschnitt wählen</h2>
+      <div id="ziel-baum" class="ziel-baum"></div>
+      <div class="knoepfe">
+        <button value="abbrechen">Abbrechen</button>
+        <button value="ok" class="primaer" id="ziel-ok" disabled>Übernehmen</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="kontext-menue" class="kontext-menue versteckt" role="menu"></div>
 
   <script type="module" src="app.js"></script>
 </body>

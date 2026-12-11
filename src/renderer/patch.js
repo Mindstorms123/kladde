@@ -103,3 +103,101 @@ export function replaceInkCommand({ groupId, partName, width, height }) {
 export function deleteInkCommand(groupId) {
   return { target: `#kl-ink-${groupId}`, action: 'replace', content: '' };
 }
+
+/** Block für den Vergleich/Versand serialisieren (ohne unsere Hilfsattribute, ohne id). */
+export function serializeBlock(el) {
+  const c = el.cloneNode(true);
+  const clean = (n) => {
+    if (n.nodeType !== 1) return;
+    n.removeAttribute('id');
+    n.removeAttribute('contenteditable');
+    n.removeAttribute('data-kl-hidden');
+    n.removeAttribute('draggable');
+    if (n.tagName === 'A') { n.removeAttribute('target'); n.removeAttribute('rel'); }
+    if (n.hasAttribute('data-kl-orig-src')) { n.setAttribute('src', n.getAttribute('data-kl-orig-src')); n.removeAttribute('data-kl-orig-src'); }
+    if (n.hasAttribute('data-kl-orig-data')) { n.setAttribute('data', n.getAttribute('data-kl-orig-data')); n.removeAttribute('data-kl-orig-data'); }
+    n.removeAttribute('data-kl-res');
+    for (const k of [...n.querySelectorAll('[data-kladde-ui]')]) k.remove();
+    const attrs = [...n.attributes].map((a) => [a.name, a.value]).sort((a, b) => a[0].localeCompare(b[0]));
+    for (const [name] of attrs) n.removeAttribute(name);
+    for (const [name, value] of attrs) n.setAttribute(name, value);
+    [...n.children].forEach(clean);
+  };
+  clean(c);
+  return c.outerHTML;
+}
+
+/** Liest die unmittelbaren Inhaltsblöcke eines Outline-Containers aus. */
+export function blocksOfContainer(container) {
+  const out = [];
+  for (const node of [...container.childNodes]) {
+    if (node.nodeType === 3) {
+      if (node.textContent.trim()) out.push({ id: null, html: `<p>${node.textContent.replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]))}</p>` });
+      continue;
+    }
+    if (node.nodeType !== 1 || node.hasAttribute('data-kladde-ui')) continue;
+    if (node.tagName === 'BR') continue;
+    out.push({ id: node.getAttribute('id') || null, html: serializeBlock(node) });
+  }
+  return out;
+}
+
+function parseStylePx(style, prop, fallback) {
+  const m = new RegExp(`${prop}\\s*:\\s*(-?\\d+(?:\\.\\d+)?)px`, 'i').exec(style || '');
+  return m ? Number(m[1]) : fallback;
+}
+
+/**
+ * Berechnet alle Text-PATCH-Befehle aus gespeichertem Ausgangs-HTML und aktuellem HTML
+ * (ohne sichtbares DOM – z. B. beim späteren Synchronisieren aus der Offline-Warteschlange).
+ */
+export function diffHtmlDocuments(baseHtml, currentHtml, parseHtml = (h) => new DOMParser().parseFromString(h || '', 'text/html')) {
+  const baseDoc = parseHtml(baseHtml || '');
+  const currDoc = parseHtml(currentHtml || '');
+  const baseTitle = baseDoc.querySelector('title')?.textContent ?? '';
+  const currTitle = currDoc.querySelector('title')?.textContent ?? '';
+  const commands = [...titleCommand(baseTitle, currTitle)];
+
+  const currContainers = new Map();
+  const newOutlines = [];
+  for (const el of [...(currDoc.body?.children || [])]) {
+    if (el.tagName !== 'DIV') continue;
+    const dataId = el.getAttribute('data-id') || '';
+    if (dataId.startsWith('kl-inkbox-')) continue;
+    if (dataId.startsWith('kl-text-')) {
+      newOutlines.push(el);
+      continue;
+    }
+    const target = el.getAttribute('id') || (dataId ? `#${dataId}` : null);
+    if (target) currContainers.set(target, el);
+  }
+
+  for (const el of [...(baseDoc.body?.children || [])]) {
+    if (el.tagName !== 'DIV') continue;
+    const dataId = el.getAttribute('data-id') || '';
+    if (dataId.startsWith('kl-inkbox-') || dataId.startsWith('kl-text-')) continue;
+    const target = el.getAttribute('id') || (dataId ? `#${dataId}` : null);
+    if (!target) continue;
+    const currEl = currContainers.get(target);
+    const original = blocksOfContainer(el);
+    const current = currEl ? blocksOfContainer(currEl) : [];
+    commands.push(...diffContainer(target, original, current));
+  }
+
+  for (const el of newOutlines) {
+    if (!el.textContent.trim() && !el.querySelector('img')) continue;
+    const style = el.getAttribute('style') || '';
+    const dataId = el.getAttribute('data-id');
+    const html = blocksOfContainer(el).map((b) => b.html).join('');
+    if (!html) continue;
+    commands.push(newOutlineCommand({
+      dataId,
+      left: parseStylePx(style, 'left', 48),
+      top: parseStylePx(style, 'top', 120),
+      width: parseStylePx(style, 'width', 600),
+      html,
+    }));
+  }
+
+  return commands;
+}

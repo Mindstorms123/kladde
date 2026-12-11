@@ -1,8 +1,10 @@
 // Brücke zwischen Oberfläche und Hauptprozess (nur diese Funktionen sind sichtbar)
 const { contextBridge, ipcRenderer } = require('electron');
 
-const call = async (channel, ...args) => {
-  const r = await ipcRenderer.invoke(channel, ...args);
+const rawCall = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
+
+const throwCall = async (channel, ...args) => {
+  const r = await rawCall(channel, ...args);
   if (r && r.ok) return r.value;
   const err = new Error(r?.error?.message || 'Unbekannter Fehler');
   err.code = r?.error?.code;
@@ -10,7 +12,7 @@ const call = async (channel, ...args) => {
   throw err;
 };
 
-contextBridge.exposeInMainWorld('kladde', {
+const makeApi = (call) => ({
   config: { get: () => call('config:get'), set: (p) => call('config:set', p) },
   auth: { status: () => call('auth:status'), login: () => call('auth:login'), logout: () => call('auth:logout') },
   onenote: {
@@ -20,8 +22,30 @@ contextBridge.exposeInMainWorld('kladde', {
     patch: (pageId, commands, binaries) => call('onenote:patch', pageId, commands, binaries),
     createPage: (sectionId, title) => call('onenote:createPage', sectionId, title),
     deletePage: (pageId) => call('onenote:deletePage', pageId),
+    copyPage: (pageId, targetSectionId) => call('onenote:copyPage', pageId, targetSectionId),
+    movePage: (pageId, targetSectionId) => call('onenote:movePage', pageId, targetSectionId),
     createSection: (notebookId, name) => call('onenote:createSection', notebookId, name),
+    search: (query) => call('onenote:search', query),
+  },
+  queue: {
+    list: () => call('queue:list'),
+    save: (entry, binaries) => call('queue:save', entry, binaries),
+    commitPatch: (pageId, textCommands) => call('queue:commitPatch', pageId, textCommands),
+    commitConflictCopy: (pageId, sectionId, copyTitle, copyHtml, binaries, inkAfter) =>
+      call('queue:commitConflictCopy', pageId, sectionId, copyTitle, copyHtml, binaries, inkAfter),
+  },
+  attachment: {
+    open: (resId, filename) => call('attachment:open', resId, filename),
+    saveAs: (resId, filename) => call('attachment:saveAs', resId, filename),
   },
   ink: { load: (pageId) => call('ink:load', pageId), save: (pageId, data) => call('ink:save', pageId, data) },
   app: { openExternal: (url) => call('app:openExternal', url), info: () => call('app:info') },
+  demo: {
+    setOffline: (v) => call('demo:setOffline', v),
+    getOffline: () => call('demo:getOffline'),
+    touchPage: (pageId, modified) => call('demo:touchPage', pageId, modified),
+  },
 });
+
+contextBridge.exposeInMainWorld('kladde', makeApi(throwCall));
+contextBridge.exposeInMainWorld('kladdeRaw', makeApi(rawCall));

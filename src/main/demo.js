@@ -2,8 +2,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
+import { OfflineError, GraphError } from './graph.js';
+import { htmlToPlainText, makeSnippet } from './search-logic.js';
 
 export const enabled = process.env.KLADDE_DEMO === '1';
+
+let offline = process.env.KLADDE_DEMO_OFFLINE === '1';
+export const isOffline = () => offline;
+export const setOffline = (v) => { offline = !!v; return offline; };
+
+function checkOnline() {
+  if (offline) throw new OfflineError('Demo-Modus ist offline');
+}
 
 const tree = [{
   id: 'nb1', name: 'Studium', color: '#2f5fd0', shared: false, webUrl: '',
@@ -21,6 +31,15 @@ const pages = {
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAI0lEQVQYV2NkYGD4z8DAwMjIyMgABkwMDAwMMBpZDKqGEQAAKJUCCSZ4V6gAAAAASUVORK5CYII=';
 
+const DEMO_PDF = Buffer.from(
+  '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n'
+  + '2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n'
+  + '3 0 obj<</Type/Page/MediaBox[0 0 300 144]/Parent 2 0 R/Resources<<>>>>endobj\n'
+  + 'xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000056 00000 n \n0000000111 00000 n \n'
+  + 'trailer<</Size 4/Root 1 0 R>>\nstartxref\n190\n%%EOF\n',
+  'utf8',
+);
+
 const html = {
   p1: `<html><head><title>Lineare Algebra – Eigenwerte</title><meta name="created" content="2026-12-09T08:15:00.0000000" /></head>
 <body data-absolute-enabled="true" style="font-family:Calibri;font-size:11pt">
@@ -31,6 +50,7 @@ const html = {
 <p id="p:{a4}{13}" data-tag="to-do:completed">Skript Kapitel 4 lesen</p>
 <ul id="ul:{a5}{14}"><li id="li:{a6}{15}">charakteristisches Polynom det(A − λE) = 0</li><li id="li:{a7}{16}">Nullstellen = Eigenwerte</li></ul>
 <table id="table:{a8}{17}" border="1"><tr id="tr:{1}"><td id="td:{1}">λ</td><td id="td:{2}">Vielfachheit</td></tr><tr id="tr:{2}"><td id="td:{3}">2</td><td id="td:{4}">1</td></tr></table>
+<p id="p:{a9}{18}"><object data-attachment="Eigenwerte-Skript.pdf" data="https://graph.microsoft.com/v1.0/me/onenote/resources/demo-pdf-1/$value" type="application/pdf"></object></p>
 </div>
 <div id="div:{d2}{2}" style="position:absolute;left:720px;top:140px;width:260px">
 <p id="p:{b1}{20}" style="color:#c8322d">Merke: Spur = Summe der Eigenwerte</p>
@@ -74,10 +94,13 @@ function findElement(doc, target) {
   const m = re.exec(doc);
   return m ? { start: m.index, end: m.index + m[0].length, text: m[0] } : null;
 }
+function replaceBinaries(str, binaries) {
+  const data = new Map((binaries || []).map((b) => [b.name, `data:${b.type};base64,${Buffer.from(b.data).toString('base64')}`]));
+  return String(str || '').replace(/src="name:([A-Za-z0-9_-]+)"/g, (m, n) => (data.has(n) ? `src="${data.get(n)}"` : m));
+}
 function applyPatch(doc, commands, binaries) {
-  const data = new Map(binaries.map((b) => [b.name, `data:${b.type};base64,${Buffer.from(b.data).toString('base64')}`]));
   for (const c of commands) {
-    let content = withIds(String(c.content || '').replace(/src="name:([A-Za-z0-9_-]+)"/g, (m, n) => (data.has(n) ? `src="${data.get(n)}"` : m)));
+    let content = withIds(replaceBinaries(c.content || '', binaries));
     if (c.target === 'title') { doc = doc.replace(/<title>[\s\S]*?<\/title>/, `<title>${content}</title>`); continue; }
     if (c.target === 'body' && c.action === 'append') { doc = doc.replace('</body>', `${content}</body>`); continue; }
     const el = findElement(doc, c.target);
@@ -93,27 +116,161 @@ function applyPatch(doc, commands, binaries) {
   return doc;
 }
 
+function findPageLoc(pageId) {
+  for (const [sectionId, list] of Object.entries(pages)) {
+    const idx = list.findIndex((p) => p.id === pageId);
+    if (idx >= 0) return { sectionId, list, idx, page: list[idx] };
+  }
+  return null;
+}
+
+function findSectionInfo(sectionId) {
+  const walk = (node, nb) => {
+    for (const s of node.sections || []) {
+      if (s.id === sectionId) return { section: s, notebook: nb };
+    }
+    for (const g of node.groups || []) {
+      const hit = walk(g, nb);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  for (const nb of tree) {
+    const hit = walk(nb, nb);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Testhilfe im Demo-Modus: simuliert eine zwischenzeitliche Online-Änderung durch ein anderes Gerät. */
+export function touchPage(pageId, modified = new Date().toISOString()) {
+  const loc = findPageLoc(pageId);
+  if (!loc) return null;
+  loc.page.modified = modified;
+  return { ...loc.page };
+}
+
 const logFile = () => path.join(app.getPath('userData'), 'demo-patch.log');
 
 export const api = {
-  tree: async () => tree,
-  pages: async (sectionId) => pages[sectionId] || [],
-  pageContent: async (pageId) => ({ html: html[pageId] || leer, inkml: inkml[pageId] || '' }),
+  tree: async () => { checkOnline(); return tree; },
+  pages: async (sectionId) => { checkOnline(); return [...(pages[sectionId] || [])]; },
+  pageMeta: async (pageId) => {
+    checkOnline();
+    const loc = findPageLoc(pageId);
+    if (!loc) throw new GraphError(404, 'Seite nicht gefunden');
+    const sec = findSectionInfo(loc.sectionId);
+    return {
+      id: loc.page.id,
+      title: loc.page.title,
+      created: loc.page.created,
+      modified: loc.page.modified,
+      sectionId: loc.sectionId,
+      sectionName: sec?.section?.name || '',
+    };
+  },
+  pageContent: async (pageId) => { checkOnline(); return { html: html[pageId] || leer, inkml: inkml[pageId] || '' }; },
   patchPage: async (pageId, commands, binaries = []) => {
+    checkOnline();
     const line = JSON.stringify({ at: new Date().toISOString(), pageId, commands, binaries: binaries.map((b) => ({ name: b.name, type: b.type, bytes: b.data.length })) }, null, 1);
     fs.appendFileSync(logFile(), `${line}\n`);
     console.log('[demo] PATCH', line);
     html[pageId] = applyPatch(html[pageId] || leer, commands, binaries);
+    const loc = findPageLoc(pageId);
+    if (loc) {
+      loc.page.modified = new Date().toISOString();
+      const titleCmd = commands.find((c) => c.target === 'title' && c.action === 'replace');
+      if (titleCmd) loc.page.title = titleCmd.content.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
+    }
   },
   createPage: async (sectionId, title) => {
-    const id = `p${Date.now()}`;
-    const p = { id, title, created: new Date().toISOString(), modified: new Date().toISOString(), level: 0, order: 99 };
+    checkOnline();
+    const id = `p${++nextId}`;
+    const now = new Date().toISOString();
+    const p = { id, title, created: now, modified: now, level: 0, order: (pages[sectionId]?.length || 0) };
     (pages[sectionId] ||= []).push(p);
+    html[id] = `<html><head><title>${title}</title><meta name="created" content="${now}" /></head><body data-absolute-enabled="true"><div id="div:{neu}{${nextId++}}" style="position:absolute;left:48px;top:120px;width:624px"><p id="p:{neu}{${nextId++}}"></p></div></body></html>`;
     return p;
   },
-  deletePage: async () => {},
-  createSection: async (_nb, name) => ({ id: `s${Date.now()}`, name }),
-  resource: async () => ({ type: 'image/png', data: Buffer.from(PNG.split(',')[1], 'base64') }),
+  createPageWithContent: async (sectionId, title, contentHtml, binaries = []) => {
+    checkOnline();
+    const id = `p${++nextId}`;
+    const now = new Date().toISOString();
+    const p = { id, title, created: now, modified: now, level: 0, order: (pages[sectionId]?.length || 0) };
+    (pages[sectionId] ||= []).push(p);
+    html[id] = withIds(replaceBinaries(contentHtml, binaries));
+    return p;
+  },
+  deletePage: async (pageId) => {
+    checkOnline();
+    const loc = findPageLoc(pageId);
+    if (loc) loc.list.splice(loc.idx, 1);
+    delete html[pageId];
+    delete inkml[pageId];
+  },
+  copyPageToSection: async (pageId, targetSectionId) => {
+    checkOnline();
+    const loc = findPageLoc(pageId);
+    if (!loc) throw new GraphError(404, 'Quellseite nicht gefunden');
+    if (!findSectionInfo(targetSectionId)) throw new GraphError(404, 'Zielabschnitt nicht gefunden');
+    const newId = `p${++nextId}`;
+    const now = new Date().toISOString();
+    const copy = { ...loc.page, id: newId, created: now, modified: now, order: (pages[targetSectionId]?.length || 0) };
+    (pages[targetSectionId] ||= []).push(copy);
+    html[newId] = html[pageId] || leer;
+    if (inkml[pageId]) inkml[newId] = inkml[pageId];
+    return { operation: { id: `op${nextId}`, status: 'completed', resourceLocation: `https://graph.microsoft.com/v1.0/me/onenote/pages/${newId}` }, newPageId: newId };
+  },
+  movePage: async (pageId, targetSectionId) => {
+    checkOnline();
+    const copied = await api.copyPageToSection(pageId, targetSectionId);
+    await api.deletePage(pageId);
+    return copied;
+  },
+  createSection: async (nbId, name) => {
+    checkOnline();
+    const s = { id: `s${++nextId}`, name, modified: new Date().toISOString() };
+    const nb = tree.find((n) => n.id === nbId);
+    nb?.sections.push(s);
+    pages[s.id] = [];
+    return { id: s.id, name };
+  },
+  resource: async (resourceId) => {
+    checkOnline();
+    if (resourceId === 'demo-pdf-1') return { type: 'application/pdf', data: DEMO_PDF };
+    return { type: 'image/png', data: Buffer.from(PNG.split(',')[1], 'base64') };
+  },
+  searchPages: async (query) => {
+    checkOnline();
+    const q = String(query || '').trim();
+    if (!q) return [];
+    const needle = q.toLowerCase();
+    const hits = [];
+    for (const [sectionId, list] of Object.entries(pages)) {
+      const sec = findSectionInfo(sectionId);
+      for (const p of list) {
+        const text = htmlToPlainText(html[p.id] || '');
+        const inTitle = (p.title || '').toLowerCase().includes(needle);
+        const inText = text.toLowerCase().includes(needle);
+        if (!inTitle && !inText) continue;
+        hits.push({
+          pageId: p.id,
+          title: p.title || 'Ohne Titel',
+          sectionId,
+          sectionName: sec?.section?.name || '',
+          notebookId: sec?.notebook?.id || '',
+          notebookName: sec?.notebook?.name || '',
+          modified: p.modified || '',
+          level: p.level || 0,
+          order: p.order ?? 0,
+          snippet: makeSnippet(text, q),
+          matchInTitle: inTitle,
+          source: 'online',
+        });
+      }
+    }
+    return hits;
+  },
 };
 
 export const status = async () => ({ configured: true, signedIn: true, account: { name: 'Demo', username: 'demo@beispiel.de' }, storageBackend: 'demo' });
