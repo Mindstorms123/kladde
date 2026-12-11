@@ -31,6 +31,7 @@ Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt 
 | ✅ | Notizbücher, Abschnittsgruppen, Abschnitte, Seiten (mit Unterseiten-Ebenen) |
 | ✅ | Seiten lesen mit Text, Listen, Tabellen, Bildern, Aufgaben-Kästchen; offline lesen aus dem Zwischenspeicher |
 | ✅ | Text bearbeiten (fett, kursiv, Überschriften, Listen, Aufgaben), neue Textblöcke per Klick, Titel ändern |
+| ✅ | Codeblöcke mit Live-Syntaxhervorhebung (highlight.js, Einrückung, Zeilennummern, Kopieren) – als einzellige Tabelle mit Inline-Farben in OneNote |
 | ✅ | Neue Seiten anlegen; Seiten verschieben, kopieren und löschen (Rechtsklick in der Seitenliste oder Ziehen auf Abschnitt) |
 | ✅ | Offline bearbeiten zwischengespeicherter Seiten (Text + Stift) mit Warteschlange, automatischem Abgleich und Offline-Kopie bei Konflikten |
 | ✅ | Dateianhänge öffnen und über „Speichern unter …“ sichern |
@@ -45,7 +46,7 @@ Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt 
 ## Aufbau
 
 - `src/main/` – Hauptprozess: Anmeldung (MSAL, PKCE über localhost), Graph-Zugriff mit Drosselungs-Wiederholung, Zwischenspeicher, `kladde-res://` für Bilder
-- `src/renderer/` – Oberfläche; `page-view.js` (Seite anzeigen/bearbeiten), `patch.js` (Änderungen → Graph-PATCH-Befehle), `ink/` (Stift-Modul), `media/` (Bilder, PDFs, Anhänge), `vendor/pdfjs/` (PDF.js)
+- `src/renderer/` – Oberfläche; `page-view.js` (Seite anzeigen/bearbeiten), `patch.js` (Änderungen → Graph-PATCH-Befehle), `ink/` (Stift-Modul), `media/` (Bilder, PDFs, Anhänge), `code/` (Codeblöcke), `vendor/pdfjs/` (PDF.js), `vendor/highlightjs/` (highlight.js)
 - `build/`, `flatpak/`, `electron-builder.yml` – Pakete
 
 ## Lizenz

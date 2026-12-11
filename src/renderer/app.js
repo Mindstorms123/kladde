@@ -91,7 +91,7 @@ function updateSaveState() {
   const dirty = view.isDirty();
   $('#speichern').disabled = !dirty || state.saving || view.readOnly;
   const canEdit = !!state.page && !view.readOnly && !state.saving;
-  document.querySelectorAll('#medien-werkzeuge button').forEach((b) => { b.disabled = !canEdit; });
+  document.querySelectorAll('#medien-werkzeuge button, #text-werkzeuge [data-fmt="code"]').forEach((b) => { b.disabled = !canEdit; });
   if (dirty && !state.saving) {
     status('Ungespeicherte Änderungen', { sticky: true });
     scheduleAutosave();
@@ -848,6 +848,7 @@ $('#blatt').addEventListener('pointerdown', (e) => {
   }
 }, true);
 
+for (const b of [$('#undo'), $('#redo')]) b.addEventListener('mousedown', (e) => e.preventDefault());
 $('#undo').addEventListener('click', () => view.undo());
 $('#redo').addEventListener('click', () => view.redo());
 $('#speichern').addEventListener('click', () => save());
@@ -884,10 +885,14 @@ if (location.hash.includes('stiftdiagnose')) {
 
 document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
-  const inText = e.target.closest?.('input, select, [contenteditable="true"]');
+  const inText = e.target.closest?.('input, select, textarea, [contenteditable="true"]');
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   else if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newPage(); }
-  else if (mod && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
+  else if (mod && e.shiftKey && e.key.toLowerCase() === 'k' && view.mode === 'text') {
+    e.preventDefault();
+    view.format('code');
+  }
+  else if (mod && !e.shiftKey && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
     e.preventDefault();
     $('#suche').focus();
     $('#suche').select();
