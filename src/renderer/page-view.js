@@ -342,7 +342,8 @@ export class PageView {
     }
     this.editInk = new InkLayer(page, {
       scroller: this.scroller,
-      onChange: () => this._markDirty(),
+      // Striche sind über editInk.isDirty() erfasst – nicht als Textänderung markieren
+      onChange: () => this.onDirty(this.isDirty()),
       onSelectionChange: (ids) => this.onSelectionChange(ids),
     });
     this.editInk.setStrokes(strokes);
@@ -657,6 +658,8 @@ export class PageView {
   /** Nach reinem Stift-Speichern: kein Neuladen, nur Gruppen übernehmen (währenddessen Gezeichnetes bleibt erhalten). */
   applyInkSaved(inkAfter, savedIds) {
     this.localInk = inkAfter;
+    // Nur ohne Textänderung aufgerufen (buildSave fand keinen Text-Diff, Tippen war gesperrt)
+    this._dirtyText = false;
     if (this._inkAttachmentNext) { this._inkAttachment = this._inkAttachmentNext; this._inkAttachmentNext = null; }
     this._paperBase = normalizePaper(inkAfter.paper);
     this._paperDirty = !samePaper(this.paper, this._paperBase);
