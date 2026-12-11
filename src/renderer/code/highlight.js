@@ -159,3 +159,20 @@ export function highlightCode(code, lang = 'auto') {
   const res = hljs.highlight(normalized, { language: hljsLang, ignoreIllegals: true });
   return { html: res.value, detected: res.language || chosen };
 }
+
+/**
+ * Sprache automatisch erkennen (nur Kennung und Relevanz, ohne HTML zu verwenden).
+ * @param {string} code
+ * @param {string[]} [languages] highlight.js-Namen; Standard: alle außer plaintext
+ * @returns {{ language: string, relevance: number, second: string, secondRelevance: number }}
+ */
+export function autoDetectLanguage(code, languages = AUTO_LANGUAGES) {
+  const list = languages.filter((l) => hljs.getLanguage(l));
+  const res = hljs.highlightAuto(String(code ?? ''), list);
+  return {
+    language: res.language || '',
+    relevance: res.relevance || 0,
+    second: res.secondBest?.language || '',
+    secondRelevance: res.secondBest?.relevance || 0,
+  };
+}

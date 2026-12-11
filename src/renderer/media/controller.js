@@ -428,7 +428,8 @@ export class MediaController {
       }
     }
     if (!files.length && dt.files?.length) files.push(...dt.files);
-    if (!files.length) return;
+    // Reiner Text: Quelltext wird zum Codeblock (sonst normales Einfügen)
+    if (!files.length) { this.view.code?.handleTextPaste?.(e); return; }
 
     e.preventDefault();
     e.stopPropagation();
