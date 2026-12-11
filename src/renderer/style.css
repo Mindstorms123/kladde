@@ -65,7 +65,7 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .warteschlange.versteckt { display: none; }
 
 /* Globale Suche */
-.suche-box { position: relative; min-width: 90px; flex: 1 1 220px; max-width: 300px; }
+.suche-box { position: relative; min-width: 48px; flex: 1 1 220px; max-width: 300px; }
 #suche { width: 100%; border: 1px solid var(--linie); border-radius: 6px; padding: 5px 9px; background: var(--blatt); min-height: 32px; }
 .suche-ergebnisse {
   position: absolute; top: calc(100% + 4px); left: 0; width: 420px; max-width: 85vw; max-height: 60vh;
@@ -553,3 +553,78 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 .papier-rand { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 0 2px; }
 .papier-standard-knopf { text-align: left; font-size: 12.5px; padding: 5px 8px; min-height: 0; border: 1px solid var(--linie); border-radius: 6px; }
 .papier-hinweis { font-size: 11px; color: var(--grau); padding: 0 2px; line-height: 1.3; }
+
+/* Seitenmodus: Blätter im DIN-Format (lückenlos in Seitenkoordinaten, Trennung nur optisch) */
+.kl-page.kl-seitenmodus { background: #d9d5cb; }
+.kl-page.kl-seitenmodus > .kl-paper { display: none; }
+.kl-blaetter { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+.kl-blatt {
+  position: absolute; left: 0; background: #fff; overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0,0,0,.18), 0 6px 18px rgba(0,0,0,.10);
+}
+.kl-blatt svg { display: block; width: 100%; height: 100%; }
+.kl-blatt-ui { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 30; pointer-events: none; font-family: var(--schrift-ui); }
+.kl-blatt-schnitt {
+  position: absolute; left: 0; height: 0; border-top: 1px dashed rgba(60, 60, 60, .45);
+  box-shadow: 0 -3px 4px -3px rgba(0,0,0,.18);
+}
+.kl-blatt-nr { position: absolute; font-size: 12px; color: #4d4a42; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kl-blatt-format { position: absolute; font-size: 11px; color: #6b6658; white-space: nowrap; }
+.kl-blatt-hinweis { position: absolute; font-size: 11px; color: #9a4a00; white-space: nowrap; pointer-events: auto; cursor: help; }
+.kl-blatt-warnung { position: absolute; pointer-events: none; }
+.kl-blatt-warnung.kreuzt { width: 5px; background: repeating-linear-gradient(180deg, #e08a00 0 6px, transparent 6px 10px); border-radius: 2px; }
+.kl-blatt-warnung.aussen { background: rgba(224, 138, 0, .14); border-left: 2px solid #e08a00; }
+.kl-blatt-aktionen { position: absolute; left: 0; display: flex; justify-content: center; gap: 8px; pointer-events: auto; }
+.kl-blatt-aktionen button { background: var(--blatt); border: 1px solid #b9b2a2; font-size: 13px; min-height: 30px; }
+.kl-blatt-aktionen button:hover:not(:disabled) { background: #fff; }
+
+/* Menüs „Blatt ▾“ und „Ausgabe ▾“ (Drucken, Exportieren) */
+.blatt-box, .ausgabe-box { position: relative; }
+#blatt-knopf, #ausgabe-knopf { padding-inline: 6px; white-space: nowrap; }
+#blatt-knopf.ein { box-shadow: inset 0 0 0 1.5px var(--akzent); }
+.blatt-menue, .ausgabe-menue {
+  position: absolute; top: calc(100% + 4px); left: 0; width: 350px;
+  display: flex; flex-direction: column; gap: 6px; padding: 8px;
+  background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); z-index: 50; font-size: 13px;
+}
+.ausgabe-menue { left: auto; right: 0; width: 230px; gap: 2px; }
+.blatt-menue.versteckt, .ausgabe-menue.versteckt { display: none; }
+.blatt-menue .zeile { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.blatt-menue .zeile > span:first-child { min-width: 72px; color: var(--grau); font-size: 12px; }
+.blatt-menue .formate button, .blatt-menue .richtung button { min-height: 0; padding: 3px 7px; border: 1px solid var(--linie); font-size: 12px; }
+.blatt-menue .formate button.aktiv, .blatt-menue .richtung button.aktiv { background: var(--tinte); color: var(--blatt); border-color: var(--tinte); }
+.blatt-menue .anzahl { min-width: 2.2em; text-align: center; font-variant-numeric: tabular-nums; }
+.blatt-menue .zeile button.klein { min-height: 0; padding: 2px 8px; border: 1px solid var(--linie); }
+.blatt-menue label.haken { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.blatt-menue .breit { text-align: left; font-size: 12.5px; padding: 5px 8px; min-height: 0; border: 1px solid var(--linie); border-radius: 6px; }
+.ausgabe-menue button { text-align: left; min-height: 0; padding: 6px 10px; border-radius: 5px; display: flex; justify-content: space-between; gap: 10px; }
+.ausgabe-menue button kbd { font: 11px var(--schrift-ui); color: var(--grau); }
+.ausgabe-menue .kopf { font-size: 11.5px; font-weight: 600; color: var(--grau); padding: 6px 10px 2px; }
+.ausgabe-menue hr { border: 0; border-top: 1px solid var(--linie); margin: 4px 0; }
+#ausgabe-dialog { min-width: 420px; max-width: 520px; }
+#ausgabe-dialog fieldset { border: 1px solid var(--linie); border-radius: 8px; margin: 0 0 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+#ausgabe-dialog legend { font-size: 12px; color: var(--grau); padding: 0 4px; }
+#ausgabe-dialog label { display: flex; align-items: center; gap: 6px; }
+#ausgabe-dialog .unter { padding-left: 24px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#ausgabe-dialog .hinweis { font-size: 12px; color: var(--grau); margin: 4px 0 8px; }
+#ausgabe-dialog [hidden] { display: none !important; }
+/* Seitenmodus: etwas grauer Rand links/oben wie in Xournal++ (die Seite als Ganzes rückt ein, Koordinaten bleiben relativ zur Seite) */
+.blatt:has(> .kl-page.kl-seitenmodus) { background: #d9d5cb; }
+.kl-page.kl-seitenmodus { margin: 24px 0 0 32px; }
+/* Volle Werkzeugleiste (Stiftmodus + Blatt/Ausgabe): rechte Knöpfe nie überdecken – Suche und Status schrumpfen zuerst.
+   Der Status trägt nichts zur Mindestbreite bei (inline-size-Containment) und füllt nur freien Platz. */
+.rechts { flex: 1 1 auto; min-width: min-content; }
+.rechts .status { contain: inline-size; flex: 1 1 0; }
+.suche-box { flex-shrink: 4; }
+/* Kein Platz in der Leiste → Statusmeldung schwebt unter der Leiste */
+.status.schwebend {
+  position: fixed; top: 58px; right: 16px; max-width: min(520px, 60vw); z-index: 70; contain: none;
+  background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px; padding: 6px 10px;
+  box-shadow: 0 6px 18px rgba(0,0,0,.14); white-space: normal; text-align: left; pointer-events: none;
+}
+.status.schwebend:empty { display: none; }
+#ausgabe-dialog label { margin: 0; }
+#ausgabe-dialog label input[type=radio], #ausgabe-dialog label input[type=checkbox] { display: inline-block; width: auto; margin: 0; padding: 0; flex: none; }
+#ausgabe-dialog label select, #ausgabe-dialog .unter select { display: inline-block; width: auto; margin: 0; padding: 3px 6px; border: 1px solid var(--linie); border-radius: 6px; background: #fff; }
+#ausgabe-dialog h2 { margin-bottom: 12px; }

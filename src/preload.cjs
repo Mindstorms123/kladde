@@ -44,6 +44,14 @@ const makeApi = (call) => ({
     showImageMenu: () => call('media:showImageMenu'),
     saveFile: (opts) => call('media:saveFile', opts),
   },
+  export: {
+    limits: () => call('export:limits'),
+    print: (html, opts) => call('export:print', html, opts),
+    renderPdf: (html) => call('export:renderPdf', html),
+    capture: (html, sections, opts) => call('export:capture', html, sections, opts),
+    save: (req) => call('export:save', req),
+    resource: (resId) => call('export:resource', resId),
+  },
   app: { openExternal: (url) => call('app:openExternal', url), info: () => call('app:info') },
   demo: {
     setOffline: (v) => call('demo:setOffline', v),

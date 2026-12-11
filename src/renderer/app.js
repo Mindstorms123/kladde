@@ -4,6 +4,10 @@ import { mergeInkSources, findInkAttachment } from './ink-sync/commands.js';
 import { createPaperMenu } from './paper/menu.js';
 import { resolvePaper } from './paper/model.js';
 import { samePaper } from './paper/patterns.js';
+import { createSheetMenu } from './seiten/menu.js';
+import { resolveLayout } from './seiten/model.js';
+import { sameLayout } from './seiten/formats.js';
+import { createOutput } from './export/run.js';
 import { PageView, buildConflictCopyPayload } from './page-view.js';
 import { diffHtmlDocuments } from './patch.js';
 
@@ -53,9 +57,10 @@ const state = {
 };
 
 let draggedPage = null;
+let sheetMenu = null; // Menü „Blatt ▾“ (Seitenmodus), unten angelegt
 
 const view = new PageView($('#blatt'), {
-  onDirty: () => updateSaveState(),
+  onDirty: () => { updateSaveState(); sheetMenu?.refresh(); },
   onModeChange: (m) => showMode(m),
   onAttachmentOpen: (resId, name) => openAttachment(resId, name),
   onAttachmentSaveAs: (resId, name) => saveAttachmentAs(resId, name),
@@ -75,8 +80,11 @@ function status(text, { error = false, sticky = false } = {}) {
   s.textContent = text;
   s.title = text;
   s.classList.toggle('fehler', error);
+  // Volle Werkzeugleiste: Meldung unter der Leiste schweben lassen statt sie wegzuschneiden
+  s.classList.remove('schwebend');
+  if (text && s.getBoundingClientRect().width < 90) s.classList.add('schwebend');
   clearTimeout(statusTimer);
-  if (!sticky && text) statusTimer = setTimeout(() => { s.textContent = ''; s.classList.remove('fehler'); }, 5000);
+  if (!sticky && text) statusTimer = setTimeout(() => { s.textContent = ''; s.classList.remove('fehler', 'schwebend'); }, 5000);
 }
 
 function fehler(e, was) {
@@ -96,6 +104,7 @@ function updateSaveState() {
   $('#speichern').disabled = !dirty || state.saving || view.readOnly;
   const canEdit = !!state.page && !view.readOnly && !state.saving;
   document.querySelectorAll('#medien-werkzeuge button, #text-werkzeuge [data-fmt="code"]').forEach((b) => { b.disabled = !canEdit; });
+  $('#ausgabe-knopf').disabled = !state.page || !view.page;
   if (dirty && !state.saving) {
     status('Ungespeicherte Änderungen', { sticky: true });
     scheduleAutosave();
@@ -385,7 +394,10 @@ async function openPage(p, { keepScroll = false, quiet = false } = {}) {
       const attachmentFound = findInkAttachment(r.baseHtml || r.data?.html || '').found;
       const paper = resolvePaper({ remoteInk: remote, attachmentFound, localInk });
       if (!samePaper(paper, ink?.paper)) ink = { ...ink, paper };
-      if (remote || !samePaper(paper, localInk?.paper)) k.ink.save(p.id, ink).catch(() => {});
+      // Seitenmodus: gleiche Regeln wie das Papier
+      const layout = resolveLayout({ remoteInk: remote, attachmentFound, localInk });
+      if (!sameLayout(layout, ink?.layout)) ink = { ...ink, layout };
+      if (remote || !samePaper(paper, localInk?.paper) || !sameLayout(layout, localInk?.layout)) k.ink.save(p.id, ink).catch(() => {});
     }
     if (r.offline) state.offline = true;
     view.show(p, r.data, ink, {
@@ -402,6 +414,7 @@ async function openPage(p, { keepScroll = false, quiet = false } = {}) {
     renderPages();
     updateSaveState();
     paperMenu.refresh();
+    sheetMenu.refresh();
   } catch (e) { fehler(e, 'Seite laden'); }
 }
 
@@ -589,6 +602,8 @@ async function newPage() {
     // Standard-Papier für neue Seiten (wird mit dem nächsten Speichern als Anhang übertragen)
     const defPaper = paperMenu.defaultPaper();
     if (defPaper && state.page?.id === p.id) { view.setPaper(defPaper); paperMenu.refresh(); }
+    const defLayout = sheetMenu.defaultLayout();
+    if (defLayout && state.page?.id === p.id) { view.setLayout(defLayout); sheetMenu.refresh(); }
     view.titleInput.select();
   } catch (e) { fehler(e, 'Neue Seite'); }
 }
@@ -600,7 +615,7 @@ async function deletePage(p) {
     await k.onenote.deletePage(p.id);
     state.pages = state.pages.filter((x) => x.id !== p.id);
     state.queuedIds.delete(p.id);
-    if (state.page?.id === p.id) { state.page = null; view.clear(); updateSaveState(); paperMenu.refresh(); }
+    if (state.page?.id === p.id) { state.page = null; view.clear(); updateSaveState(); paperMenu.refresh(); sheetMenu.refresh(); }
     renderPages();
     status('Seite gelöscht');
   } catch (e) { fehler(e, 'Löschen'); }
@@ -952,6 +967,36 @@ const paperMenu = createPaperMenu({
   canEdit: () => !!state.page && !!view.page && !view.readOnly,
   storage: localStorage,
 });
+// Seitenmodus (Blätter im DIN-Format) – Einstellung je Seite, ebenfalls im Vektor-Anhang
+sheetMenu = createSheetMenu({
+  button: $('#blatt-knopf'),
+  menu: $('#blatt-menue'),
+  view,
+  canEdit: () => !!state.page && !!view.page && !view.readOnly,
+  storage: localStorage,
+});
+
+// Drucken & Exportieren
+const output = createOutput({ view, api: k, status, onError: (e, was) => fehler(e, was) });
+function setOutputMenuOpen(open) {
+  if (open && (!state.page || !view.page)) open = false;
+  $('#ausgabe-menue').classList.toggle('versteckt', !open);
+  $('#ausgabe-knopf').setAttribute('aria-expanded', String(open));
+}
+$('#ausgabe-knopf').addEventListener('click', (e) => { e.stopPropagation(); setOutputMenuOpen($('#ausgabe-menue').classList.contains('versteckt')); });
+document.querySelectorAll('#ausgabe-menue [data-ausgabe]').forEach((b) => b.addEventListener('click', () => {
+  setOutputMenuOpen(false);
+  output.open(b.dataset.ausgabe);
+}));
+document.addEventListener('pointerdown', (e) => {
+  if (!$('#ausgabe-menue').classList.contains('versteckt') && !$('.ausgabe-box').contains(e.target)) setOutputMenuOpen(false);
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#ausgabe-menue').classList.contains('versteckt')) {
+    e.stopPropagation(); e.preventDefault(); setOutputMenuOpen(false); $('#ausgabe-knopf').focus();
+  }
+}, true);
+
 $('#undo').addEventListener('click', () => view.undo());
 $('#redo').addEventListener('click', () => view.redo());
 $('#speichern').addEventListener('click', () => save());
@@ -990,6 +1035,7 @@ document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   const inText = e.target.closest?.('input, select, textarea, [contenteditable="true"]');
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
+  else if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); if (state.page && view.page) output.open('print'); }
   else if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newPage(); }
   else if (mod && e.shiftKey && e.key.toLowerCase() === 'k' && view.mode === 'text') {
     e.preventDefault();

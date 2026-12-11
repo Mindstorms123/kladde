@@ -14,7 +14,9 @@ import { collectReferencedParts, isBackgroundDataId, isMediaBoxDataId } from './
 import { CodeController } from './code/controller.js';
 import { PaperLayer } from './paper/layer.js';
 import { normalizePaper, samePaper } from './paper/patterns.js';
-import { needsInkAttachmentUpdate, attachmentHasContent } from './paper/model.js';
+import { SeitenController } from './seiten/controller.js';
+import { normalizeLayout } from './seiten/formats.js';
+import { needsAttachmentUpdate, attachmentHasAnyContent } from './seiten/model.js';
 
 const RES_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
 const SAFE_HREF = /^(https?:|mailto:|onenote:)/i;
@@ -169,6 +171,8 @@ export class PageView {
     this._hasOfflineInk = false;
     this.media = new MediaController(this, { onStatus, onConfirm, onMenu });
     this.code = new CodeController(this, { onStatus });
+    // Seitenmodus (Blätter im DIN-Format) – Logik in seiten/
+    this.seiten = new SeitenController(this, { onChange: () => this.onDirty(this.isDirty()) });
     document.execCommand('defaultParagraphSeparator', false, 'p');
   }
 
@@ -180,6 +184,7 @@ export class PageView {
     this.baseInk = this.editInk = null;
     this.paperLayer?.destroy();
     this.paperLayer = null;
+    this.seiten?.clear();
     this.paper = this._paperBase = null;
     this._paperDirty = false;
     this.scroller.replaceChildren();
@@ -244,6 +249,9 @@ export class PageView {
     this._paperDirty = false;
     this.paperLayer = new PaperLayer(page);
     this.paperLayer.set(this.paper);
+    // Seitenmodus: aktueller und zuletzt übertragener Stand (wie Papier)
+    const layoutNow = normalizeLayout(localInk?.layout);
+    this._layoutBaseOnOpen = queued ? normalizeLayout(baseInk?.layout) : layoutNow;
 
     // Basis-Container aus baseDoc sammeln, falls ein Offline-Stand neu geladen wird
     const baseContainers = new Map();
@@ -326,7 +334,7 @@ export class PageView {
       const img = scope?.querySelector(`img[data-id="kl-ink-${CSS.escape(gid)}"]`);
       if (img) baseGroups[gid] = g;
     }
-    this.localInk = { groups: baseGroups, paper: this._paperBase };
+    this.localInk = { groups: baseGroups, paper: this._paperBase, layout: this._layoutBaseOnOpen };
 
     const strokes = [];
     for (const [gid, g] of Object.entries(localInk?.groups || {})) {
@@ -343,13 +351,14 @@ export class PageView {
     this.editInk = new InkLayer(page, {
       scroller: this.scroller,
       // Striche sind über editInk.isDirty() erfasst – nicht als Textänderung markieren
-      onChange: () => this.onDirty(this.isDirty()),
+      onChange: () => { this.seiten.refresh(); this.onDirty(this.isDirty()); },
       onSelectionChange: (ids) => this.onSelectionChange(ids),
     });
     this.editInk.setStrokes(strokes);
     this.editInk.markSaved();
     this._inkPending = false;
     this.editInk.setTool(this.tool);
+    this.seiten.attach(page, { layout: layoutNow, layoutBase: this._layoutBaseOnOpen });
     this.setMode(this.mode);
   }
 
@@ -360,6 +369,7 @@ export class PageView {
       w = Math.max(w, el.offsetLeft + el.offsetWidth + 200);
       h = Math.max(h, el.offsetTop + el.offsetHeight + 600);
     }
+    if (this.seiten?.active()) ({ w, h } = this.seiten.fitSize(w, h));
     this.page.style.minWidth = `${w}px`;
     this.page.style.minHeight = `${h}px`;
     this.baseInk?.redraw();
@@ -372,7 +382,7 @@ export class PageView {
   }
 
   isDirty() {
-    return !!this.page && (this._dirtyText || this._paperDirty || this._inkDirty());
+    return !!this.page && (this._dirtyText || this._paperDirty || this._inkDirty() || this.seiten.isDirty());
   }
 
   getPaper() { return this.paper; }
@@ -383,7 +393,17 @@ export class PageView {
     this.paper = normalizePaper(paper);
     this.paperLayer?.set(this.paper);
     this._paperDirty = !samePaper(this.paper, this._paperBase);
+    this.seiten.refresh();
     this.onDirty(this.isDirty());
+    return true;
+  }
+
+  getLayout() { return this.seiten.getLayout(); }
+
+  /** Seitenmodus ändern (null = endlose Seite). Wird wie das Papier im Vektor-Anhang gespeichert. */
+  setLayout(layout) {
+    if (!this.page || this.readOnly || this.saving) return false;
+    this.seiten.setLayout(layout);
     return true;
   }
 
@@ -613,8 +633,9 @@ export class PageView {
     }
     // Anhang kladde-ink.json bei geänderten Strichen oder geändertem Papier (auch ganz ohne Striche)
     const paper = this.paper;
-    if (needsInkAttachmentUpdate({ strokeCommandCount: inkCommands.length, paper, paperBase: this._paperBase })) {
-      await this._inkAttachmentCommands(groupsAfter, inkCommands, binaries, paper);
+    const layout = this.seiten.getLayout();
+    if (needsAttachmentUpdate({ strokeCommandCount: inkCommands.length, paper, paperBase: this._paperBase, layout, layoutBase: this.seiten.layoutBase })) {
+      await this._inkAttachmentCommands(groupsAfter, inkCommands, binaries, paper, layout);
     }
     const commands = [...textCommands, ...inkCommands];
     return {
@@ -622,7 +643,7 @@ export class PageView {
       textCommands,
       inkCommands,
       binaries,
-      inkAfter: { groups: groupsAfter, paper },
+      inkAfter: { groups: groupsAfter, paper, layout },
       textChanged,
       savedIds,
       currentHtml: this.exportCurrentHtml(),
@@ -633,8 +654,8 @@ export class PageView {
   }
 
   /** Strichdaten zusätzlich als Seitenanhang kladde-ink.json mitschicken (andere Kladde-Geräte lesen ihn). */
-  async _inkAttachmentCommands(groupsAfter, inkCommands, binaries, paper = this.paper) {
-    const hasGroups = attachmentHasContent(groupsAfter, paper);
+  async _inkAttachmentCommands(groupsAfter, inkCommands, binaries, paper = this.paper, layout = this.seiten.getLayout()) {
+    const hasGroups = attachmentHasAnyContent(groupsAfter, paper, layout);
     const partName = `kladdeink${uid().slice(0, 8)}`;
     let top = 120;
     for (const el of this.contentEl?.children || []) top = Math.max(top, el.offsetTop + el.offsetHeight);
@@ -643,7 +664,7 @@ export class PageView {
     if (!cmds.length) return;
     inkCommands.push(...cmds);
     if (hasGroups) {
-      const { bytes } = encodeInkPayload({ groups: groupsAfter, paper }, { updatedAt: Date.now() });
+      const { bytes } = encodeInkPayload({ groups: groupsAfter, paper, layout }, { updatedAt: Date.now() });
       binaries.push({ name: partName, type: 'application/json', data: bytes });
     }
     this._inkAttachmentNext = hasGroups
@@ -663,6 +684,7 @@ export class PageView {
     if (this._inkAttachmentNext) { this._inkAttachment = this._inkAttachmentNext; this._inkAttachmentNext = null; }
     this._paperBase = normalizePaper(inkAfter.paper);
     this._paperDirty = !samePaper(this.paper, this._paperBase);
+    this.seiten.markSaved(inkAfter.layout);
     this._hasOfflineInk = false;
     const groupOf = new Map();
     for (const [gid, g] of Object.entries(inkAfter.groups)) for (const s of g.strokes) groupOf.set(s.id, gid);
@@ -681,6 +703,7 @@ export class PageView {
   applyOfflineSaved(hasInkDiff) {
     this._dirtyText = false;
     this._paperDirty = false;
+    this.seiten.markSaved(this.seiten.getLayout());
     this._inkPending = false;
     this._hasOfflineInk = !!hasInkDiff;
     this.editInk?.markSaved();
@@ -793,8 +816,9 @@ export async function buildConflictCopyPayload(currentHtml, inkAfter, copyTitle)
   }
   const groups = Object.fromEntries(Object.entries(inkAfter?.groups || {}).filter(([, g]) => g.strokes?.length));
   const paper = normalizePaper(inkAfter?.paper);
-  if (attachmentHasContent(groups, paper)) {
-    const { bytes } = encodeInkPayload({ groups, paper }, { updatedAt: Date.now() });
+  const layout = normalizeLayout(inkAfter?.layout);
+  if (attachmentHasAnyContent(groups, paper, layout)) {
+    const { bytes } = encodeInkPayload({ groups, paper, layout }, { updatedAt: Date.now() });
     binaries.push({ name: 'kladdeink', type: 'application/json', data: bytes });
     const box = doc.createElement('div');
     box.setAttribute('data-id', INK_BOX_DATA_ID);

@@ -4,7 +4,10 @@
 // Optionales Feld `paper` ({ pattern, color, margin } oder null): Papier-Hintergrund der Seite.
 // Abwärtskompatibel ohne Versionssprung: ältere Leser ignorieren unbekannte Felder, neuere Leser
 // akzeptieren Payloads ohne `paper` (dann fehlt das Feld auch im Ergebnis).
+// Optionales Feld `layout` ({ format: 'A4', orientation: 'portrait'|'landscape', sheets: n } oder null):
+// Seitenmodus (Blätter im DIN-Format) – gleiche Kompatibilitätsregeln; fehlt es, ist der Seitenmodus aus.
 import { normalizePaper } from '../paper/patterns.js';
+import { normalizeLayout } from '../seiten/formats.js';
 
 export const INK_SYNC_FORMAT = 'kladde-ink';
 export const INK_SYNC_VERSION = 1;
@@ -89,6 +92,7 @@ export function encodeInkPayload(localInk, { updatedAt } = {}) {
     v: INK_SYNC_VERSION,
     ...(Number.isFinite(updatedAt) ? { updatedAt } : {}),
     ...(localInk && Object.prototype.hasOwnProperty.call(localInk, 'paper') ? { paper: normalizePaper(localInk.paper) } : {}),
+    ...(localInk && Object.prototype.hasOwnProperty.call(localInk, 'layout') ? { layout: normalizeLayout(localInk.layout) } : {}),
     groups,
   };
   const json = JSON.stringify(payload);
@@ -149,6 +153,7 @@ export function decodeInkPayload(input) {
     groups,
     ...(Number.isFinite(parsed.updatedAt) ? { updatedAt: parsed.updatedAt } : {}),
     ...(Object.prototype.hasOwnProperty.call(parsed, 'paper') ? { paper: normalizePaper(parsed.paper) } : {}),
+    ...(Object.prototype.hasOwnProperty.call(parsed, 'layout') ? { layout: normalizeLayout(parsed.layout) } : {}),
   };
 }
 

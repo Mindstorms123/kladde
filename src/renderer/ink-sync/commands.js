@@ -112,8 +112,12 @@ export function mergeInkSources({ remoteInk, localInk, pageHtml }) {
     }
   }
   // Papier: Anhang maßgeblich, wenn er das Feld trägt; sonst (ältere Kladde schrieb ihn) lokaler Stand
-  const has = (o) => !!o && Object.prototype.hasOwnProperty.call(o, 'paper');
-  if (has(remoteInk)) return { groups, paper: remoteInk.paper ?? null };
-  if (has(localInk)) return { groups, paper: localInk.paper ?? null };
-  return { groups };
+  const has = (o, k = 'paper') => !!o && Object.prototype.hasOwnProperty.call(o, k);
+  const out = { groups };
+  if (has(remoteInk)) out.paper = remoteInk.paper ?? null;
+  else if (has(localInk)) out.paper = localInk.paper ?? null;
+  // Seitenmodus: gleiche Regel wie beim Papier
+  if (has(remoteInk, 'layout')) out.layout = remoteInk.layout ?? null;
+  else if (has(localInk, 'layout')) out.layout = localInk.layout ?? null;
+  return out;
 }

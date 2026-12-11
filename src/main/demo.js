@@ -26,10 +26,20 @@ const pages = {
     { id: 'p1', title: 'Lineare Algebra – Eigenwerte', created: '2026-12-09T08:15:00Z', modified: '2026-12-10T09:00:00Z', level: 0, order: 0 },
     { id: 'p2', title: 'Übungsblatt 7', created: '2026-12-10T08:15:00Z', modified: '2026-12-10T09:30:00Z', level: 1, order: 1 },
   ],
-  s2: [{ id: 'p3', title: 'Flipflops', created: '2026-11-30T08:15:00Z', modified: '2026-12-01T10:00:00Z', level: 0, order: 0 }],
+  s2: [
+    { id: 'p3', title: 'Flipflops', created: '2026-11-30T08:15:00Z', modified: '2026-12-01T10:00:00Z', level: 0, order: 0 },
+    { id: 'p4', title: 'Lange Seite (Druck-Demo)', created: '2026-12-11T08:15:00Z', modified: '2026-12-11T09:00:00Z', level: 0, order: 1 },
+  ],
 };
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAI0lEQVQYV2NkYGD4z8DAwMjIyMgABkwMDAwMMBpZDKqGEQAAKJUCCSZ4V6gAAAAASUVORK5CYII=';
+
+// Beispielbild (Zustandsdiagramm) für die lange Demo-Seite
+const DEMO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180" viewBox="0 0 300 180">'
+  + '<rect width="300" height="180" fill="#fffdf4" stroke="#c9bfa5"/>'
+  + '<g fill="#e8eefb" stroke="#2f4f8f" stroke-width="2"><circle cx="60" cy="90" r="32"/><circle cx="150" cy="50" r="32"/><circle cx="240" cy="90" r="32"/><circle cx="150" cy="140" r="28"/></g>'
+  + '<g fill="none" stroke="#2f4f8f" stroke-width="2"><path d="M88 75 L120 58"/><path d="M180 58 L212 75"/><path d="M215 108 L176 132"/><path d="M124 132 L85 108"/></g>'
+  + '<g font-family="sans-serif" font-size="16" text-anchor="middle" fill="#1d2a44"><text x="60" y="96">Z0</text><text x="150" y="56">Z1</text><text x="240" y="96">Z2</text><text x="150" y="146">Z3</text></g></svg>';
 
 const DEMO_PDF = Buffer.from(
   '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n'
@@ -59,6 +69,25 @@ const html = {
 </body></html>`,
   p2: `<html><head><title>Übungsblatt 7</title><meta name="created" content="2026-12-10T08:15:00.0000000" /></head>
 <body data-absolute-enabled="true"><div id="div:{e1}{1}" data-id="_default" style="position:absolute;left:48px;top:120px;width:624px"><p id="p:{e2}{2}">Aufgabe 1: Bestimme die Eigenwerte von A.</p></div></body></html>`,
+  // Lange Seite für Drucken/Export: Text, Codeblock, Bild, weit unten weiterer Text
+  p4: `<html><head><title>Lange Seite (Druck-Demo)</title><meta name="created" content="2026-12-11T08:15:00.0000000" /></head>
+<body data-absolute-enabled="true">
+<div id="div:{g1}{1}" data-id="_default" style="position:absolute;left:48px;top:120px;width:624px">
+<h1 id="h1:{g2}{2}" style="font-size:16pt;color:#1e4e79">Zustandsautomaten</h1>
+<p id="p:{g3}{3}">Ein Moore-Automat hängt die Ausgabe nur vom Zustand ab, ein Mealy-Automat auch von der Eingabe.</p>
+</div>
+<div id="div:{g4}{4}" style="position:absolute;left:48px;top:700px;width:560px">
+<p id="p:{g5}{5}">Beispiel in Python:</p>
+<table id="table:{g6}{6}" data-id="kl-code-demo1-python" style="border-collapse:collapse;width:100%;background-color:#f6f8fa"><tbody><tr id="tr:{g7}{7}"><td id="td:{g8}{8}" style="border:1px solid #d0d7de;background-color:#f6f8fa;padding:10px 12px"><p id="p:{g9}{9}" style="font-family:Consolas,'Courier New',monospace;font-size:10pt;margin:0;color:#24292e"><span style="color:#d73a49">def</span> <span style="color:#6f42c1">schritt</span>(z, e):</p><p id="p:{g10}{10}" style="font-family:Consolas,'Courier New',monospace;font-size:10pt;margin:0;color:#24292e">&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:#d73a49">return</span> (z + e) % <span style="color:#005cc5">4</span>&nbsp; <span style="color:#6a737d"># Folgezustand</span></p></td></tr></tbody></table>
+</div>
+<div id="div:{g11}{11}" style="position:absolute;left:300px;top:1500px;width:320px">
+<p id="p:{g12}{12}">Zustandsdiagramm (Bild):</p>
+<img id="img:{g13}{13}" src="https://graph.microsoft.com/v1.0/me/onenote/resources/demo-img-1/$value" width="300" height="180" alt="Diagramm" />
+</div>
+<div id="div:{g14}{14}" style="position:absolute;left:48px;top:2900px;width:600px">
+<p id="p:{g15}{15}">Ganz unten: Zusammenfassung – dieser Absatz liegt fast drei Meter… nein, knapp 77 cm tiefer.</p>
+</div>
+</body></html>`,
   p3: `<html><head><title>Flipflops</title></head><body data-absolute-enabled="true"><div id="div:{f1}{1}"><p id="p:{f2}{2}">RS-, D- und JK-Flipflop</p></div></body></html>`,
 };
 
@@ -239,6 +268,7 @@ export const api = {
   resource: async (resourceId) => {
     checkOnline();
     if (resourceId === 'demo-pdf-1') return { type: 'application/pdf', data: DEMO_PDF };
+    if (resourceId === 'demo-img-1') return { type: 'image/svg+xml', data: Buffer.from(DEMO_SVG, 'utf8') };
     return { type: 'image/png', data: Buffer.from(PNG.split(',')[1], 'base64') };
   },
   searchPages: async (query) => {
