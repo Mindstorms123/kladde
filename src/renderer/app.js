@@ -797,6 +797,7 @@ function selectTool(btn, tool) {
   document.querySelectorAll(TOOL_BTN_SELECTOR).forEach((x) => x.classList.toggle('aktiv', x === btn));
   if (tool.kind !== 'shape') {
     document.querySelectorAll('#formen-menue [data-shape]').forEach((x) => x.classList.remove('aktiv'));
+    $('#formen-knopf').textContent = 'Formen ▾';
   }
   view.setTool(tool);
 }
@@ -813,7 +814,16 @@ $('#formen-knopf').addEventListener('click', (e) => {
   e.stopPropagation();
   setShapesMenuOpen(!isShapesMenuOpen());
 });
+/** Formwerkzeug verlassen → normaler Stift in der zuletzt gewählten Farbe */
+function backToPen() {
+  const btn = document.querySelector(`#stift-werkzeuge [data-pen="${currentPenColor}"]`) || document.querySelector('#stift-werkzeuge [data-pen]');
+  selectTool(btn, { kind: 'pen', color: currentPenColor, width: width() });
+  $('#formen-knopf').textContent = 'Formen ▾';
+}
+$('#formen-aus').addEventListener('click', () => { backToPen(); setShapesMenuOpen(false); });
 document.querySelectorAll('#formen-menue [data-shape]').forEach((b) => b.addEventListener('click', () => {
+  if (view.tool?.kind === 'shape' && view.tool.shape === b.dataset.shape) { backToPen(); setShapesMenuOpen(false); return; }
+  $('#formen-knopf').textContent = `${b.querySelector('span')?.textContent || 'Form'} ▾`;
   document.querySelectorAll('#formen-menue [data-shape]').forEach((x) => x.classList.toggle('aktiv', x === b));
   selectTool($('#formen-knopf'), { kind: 'shape', shape: b.dataset.shape, color: currentPenColor, width: width() });
   setShapesMenuOpen(false);
@@ -888,6 +898,8 @@ document.addEventListener('keydown', (e) => {
   else if (view.mode === 'pen' && mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) view.redo(); else view.undo(); }
   else if (!inText && !mod && e.key.toLowerCase() === 'p') view.setMode('pen');
   else if (!inText && !mod && e.key.toLowerCase() === 't') view.setMode('text');
+  else if (e.key === 'Escape' && view.mode === 'pen' && isShapesMenuOpen()) setShapesMenuOpen(false);
+  else if (e.key === 'Escape' && view.mode === 'pen' && view.tool?.kind === 'shape') backToPen();
   else if (e.key === 'Escape' && view.mode === 'pen') view.setMode('text');
 });
 

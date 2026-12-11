@@ -100,6 +100,7 @@ select { border: 1px solid var(--linie); border-radius: 6px; background: var(--b
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
   padding: 6px 4px; min-height: 54px; border-radius: 6px; font-size: 11px; line-height: 1.15;
 }
+.formen-menue .formen-aus { grid-column: 1 / -1; flex-direction: row; min-height: 34px; font-size: 13px; }
 .formen-menue button svg {
   width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8;
   stroke-linecap: round; stroke-linejoin: round;
