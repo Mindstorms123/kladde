@@ -65,7 +65,7 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .warteschlange.versteckt { display: none; }
 
 /* Globale Suche */
-.suche-box { position: relative; min-width: 48px; flex: 1 1 220px; max-width: 300px; }
+.suche-box { position: relative; min-width: 90px; flex: 1 1 220px; max-width: 300px; }
 #suche { width: 100%; border: 1px solid var(--linie); border-radius: 6px; padding: 5px 9px; background: var(--blatt); min-height: 32px; }
 .suche-ergebnisse {
   position: absolute; top: calc(100% + 4px); left: 0; width: 420px; max-width: 85vw; max-height: 60vh;
@@ -578,18 +578,20 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 .kl-blatt-aktionen button { background: var(--blatt); border: 1px solid #b9b2a2; font-size: 13px; min-height: 30px; }
 .kl-blatt-aktionen button:hover:not(:disabled) { background: #fff; }
 
-/* Menüs „Blatt ▾“ und „Ausgabe ▾“ (Drucken, Exportieren) */
-.blatt-box, .ausgabe-box { position: relative; }
-#blatt-knopf, #ausgabe-knopf { padding-inline: 6px; white-space: nowrap; }
+/* Menü „Seite ▾“ (Seitenmodus, Drucken, Exportieren) */
+.blatt-box { position: relative; }
+#blatt-knopf { padding-inline: 6px; white-space: nowrap; }
 #blatt-knopf.ein { box-shadow: inset 0 0 0 1.5px var(--akzent); }
-.blatt-menue, .ausgabe-menue {
+/* Platz für „Seite ▾“ in der oberen Zeile: die Suche startet schmaler (wächst weiter bis 300 px),
+   damit Zeile 1 nicht früher umbricht als ohne den Knopf */
+.leiste > .suche-box { flex-basis: 120px; }
+.blatt-menue {
   position: absolute; top: calc(100% + 4px); left: 0; width: 350px;
   display: flex; flex-direction: column; gap: 6px; padding: 8px;
   background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
   box-shadow: 0 12px 32px rgba(0,0,0,.18); z-index: 50; font-size: 13px;
 }
-.ausgabe-menue { left: auto; right: 0; width: 230px; gap: 2px; }
-.blatt-menue.versteckt, .ausgabe-menue.versteckt { display: none; }
+.blatt-menue.versteckt { display: none; }
 .blatt-menue .zeile { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .blatt-menue .zeile > span:first-child { min-width: 72px; color: var(--grau); font-size: 12px; }
 .blatt-menue .formate button, .blatt-menue .richtung button { min-height: 0; padding: 3px 7px; border: 1px solid var(--linie); font-size: 12px; }
@@ -598,10 +600,8 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 .blatt-menue .zeile button.klein { min-height: 0; padding: 2px 8px; border: 1px solid var(--linie); }
 .blatt-menue label.haken { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .blatt-menue .breit { text-align: left; font-size: 12.5px; padding: 5px 8px; min-height: 0; border: 1px solid var(--linie); border-radius: 6px; }
-.ausgabe-menue button { text-align: left; min-height: 0; padding: 6px 10px; border-radius: 5px; display: flex; justify-content: space-between; gap: 10px; }
-.ausgabe-menue button kbd { font: 11px var(--schrift-ui); color: var(--grau); }
-.ausgabe-menue .kopf { font-size: 11.5px; font-weight: 600; color: var(--grau); padding: 6px 10px 2px; }
-.ausgabe-menue hr { border: 0; border-top: 1px solid var(--linie); margin: 4px 0; }
+.blatt-menue button.ausgabe { text-align: left; min-height: 0; padding: 5px 8px; border-radius: 5px; display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.blatt-menue button.ausgabe kbd { font: 11px var(--schrift-ui); color: var(--grau); }
 #ausgabe-dialog { min-width: 420px; max-width: 520px; }
 #ausgabe-dialog fieldset { border: 1px solid var(--linie); border-radius: 8px; margin: 0 0 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
 #ausgabe-dialog legend { font-size: 12px; color: var(--grau); padding: 0 4px; }
@@ -612,18 +612,6 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 /* Seitenmodus: etwas grauer Rand links/oben wie in Xournal++ (die Seite als Ganzes rückt ein, Koordinaten bleiben relativ zur Seite) */
 .blatt:has(> .kl-page.kl-seitenmodus) { background: #d9d5cb; }
 .kl-page.kl-seitenmodus { margin: 24px 0 0 32px; }
-/* Volle Werkzeugleiste (Stiftmodus + Blatt/Ausgabe): rechte Knöpfe nie überdecken – Suche und Status schrumpfen zuerst.
-   Der Status trägt nichts zur Mindestbreite bei (inline-size-Containment) und füllt nur freien Platz. */
-.rechts { flex: 1 1 auto; min-width: min-content; }
-.rechts .status { contain: inline-size; flex: 1 1 0; }
-.suche-box { flex-shrink: 4; }
-/* Kein Platz in der Leiste → Statusmeldung schwebt unter der Leiste */
-.status.schwebend {
-  position: fixed; top: 58px; right: 16px; max-width: min(520px, 60vw); z-index: 70; contain: none;
-  background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px; padding: 6px 10px;
-  box-shadow: 0 6px 18px rgba(0,0,0,.14); white-space: normal; text-align: left; pointer-events: none;
-}
-.status.schwebend:empty { display: none; }
 #ausgabe-dialog label { margin: 0; }
 #ausgabe-dialog label input[type=radio], #ausgabe-dialog label input[type=checkbox] { display: inline-block; width: auto; margin: 0; padding: 0; flex: none; }
 #ausgabe-dialog label select, #ausgabe-dialog .unter select { display: inline-block; width: auto; margin: 0; padding: 3px 6px; border: 1px solid var(--linie); border-radius: 6px; background: #fff; }

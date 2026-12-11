@@ -1,4 +1,5 @@
-// Menü „Blatt ▾“: Seitenmodus ein/aus, DIN-Format A0–A6, Hoch/Quer, Anzahl Blätter, Standard für neue Seiten.
+// Menü „Seite ▾“ (obere Leiste neben „Papier“): Seitenmodus ein/aus, DIN-Format A0–A6, Hoch/Quer,
+// Anzahl Blätter, Standard für neue Seiten – darunter Drucken und Exportieren.
 import { FORMATS, DEFAULT_LAYOUT, normalizeLayout, layoutLabel } from './formats.js';
 import { loadDefaultLayout, saveDefaultLayout } from './model.js';
 
@@ -14,10 +15,18 @@ const h = (tag, props = {}, ...kids) => {
   return e;
 };
 
+const OUTPUT_ITEMS = [
+  ['pdf', 'PDF …'],
+  ['png', 'PNG-Bild …'],
+  ['html', 'HTML-Datei …'],
+  ['xopp', 'Xournal++ (.xopp) …'],
+];
+
 /**
- * @param opts { button, menu, view (PageView), canEdit(), storage }
+ * @param opts { button, menu, view (PageView), canEdit(), hasPage(), onOutput(kind), storage }
+ *   canEdit: Seitenmodus änderbar; hasPage: Drucken/Exportieren möglich (auch schreibgeschützt)
  */
-export function createSheetMenu({ button, menu, view, canEdit, storage }) {
+export function createSheetMenu({ button, menu, view, canEdit, hasPage = canEdit, onOutput = () => {}, storage }) {
   const box = button.parentElement;
   let lastChoice = loadDefaultLayout(storage) || { ...DEFAULT_LAYOUT };
 
@@ -39,6 +48,13 @@ export function createSheetMenu({ button, menu, view, canEdit, storage }) {
   const defaultInfo = h('div', { class: 'papier-hinweis', id: 'blatt-standard-info' });
   defaultBtn.addEventListener('click', () => { saveDefaultLayout(storage, view.getLayout()); refresh(); });
 
+  const outputBtn = (kind, label, kbd = null) => h('button', {
+    type: 'button', role: 'menuitem', class: 'ausgabe', 'data-ausgabe': kind,
+    onclick: () => { setOpen(false); onOutput(kind); },
+  }, h('span', { text: label }), kbd ? h('kbd', { text: kbd }) : null);
+  const outputBtns = [outputBtn('print', 'Drucken …', 'Strg+P'), ...OUTPUT_ITEMS.map(([k, l]) => outputBtn(k, l))];
+  const sheetControls = [onBox, ...formatBtns, ...orientBtns, defaultBtn];
+
   menu.replaceChildren(
     h('div', { class: 'papier-kopf', text: 'Seitenmodus (Blätter wie Xournal++)' }),
     h('label', { class: 'haken' }, onBox, h('span', { text: 'Seite in Blätter teilen' })),
@@ -49,6 +65,10 @@ export function createSheetMenu({ button, menu, view, canEdit, storage }) {
     defaultBtn,
     defaultInfo,
     h('div', { class: 'papier-hinweis', text: 'Nur in Kladde sichtbar. Die Blätter liegen lückenlos auf der OneNote-Seite – Inhalt wird nicht verschoben. Drucken und Exportieren nutzen die Blätter.' }),
+    h('div', { class: 'papier-trenner' }),
+    outputBtns[0],
+    h('div', { class: 'papier-kopf', text: 'Exportieren als' }),
+    ...outputBtns.slice(1),
   );
 
   function change(part) {
@@ -63,25 +83,27 @@ export function createSheetMenu({ button, menu, view, canEdit, storage }) {
     const editable = canEdit();
     const cur = normalizeLayout(view.getLayout());
     if (cur) lastChoice = { ...cur };
-    button.disabled = !editable;
+    button.disabled = !hasPage();
     button.classList.toggle('ein', !!cur);
-    button.textContent = cur ? `${cur.orientation === 'landscape' ? '▭' : '▯'} ${cur.format} ▾` : 'Blatt ▾';
-    button.title = cur ? `Seitenmodus: ${view.seiten.label()}` : 'Seitenmodus: Seite in DIN-Blätter teilen (A0–A6)';
+    button.textContent = cur ? `${cur.format}${cur.orientation === 'landscape' ? ' quer' : ''} ▾` : 'Seite ▾';
+    button.title = `${cur ? `Seitenmodus: ${view.seiten.label()}` : 'Seite in DIN-Blätter teilen (A0–A6)'} · Drucken und Exportieren`;
+    for (const c of sheetControls) c.disabled = !editable;
+    for (const b of outputBtns) b.disabled = !hasPage();
     onBox.checked = !!cur;
     const shown = cur || lastChoice;
     for (const b of formatBtns) b.classList.toggle('aktiv', b.dataset.format === shown.format);
     for (const b of orientBtns) b.classList.toggle('aktiv', b.dataset.orientation === shown.orientation);
     const n = cur ? view.seiten.sheetCount() : 0;
     count.textContent = cur ? String(n) : '–';
-    plus.disabled = !cur;
-    minus.disabled = !cur || !view.seiten.canRemoveLast();
+    plus.disabled = !cur || !editable;
+    minus.disabled = !cur || !editable || !view.seiten.canRemoveLast();
     const def = loadDefaultLayout(storage);
     defaultInfo.textContent = `Neue Seiten: ${def ? layoutLabel(def).replace(/ · .*/, '') : 'endlos (ohne Blätter)'}`;
   }
 
   const isOpen = () => !menu.classList.contains('versteckt');
   function setOpen(open) {
-    if (open && !canEdit()) open = false;
+    if (open && !hasPage()) open = false;
     menu.classList.toggle('versteckt', !open);
     button.setAttribute('aria-expanded', String(open));
     if (open) refresh();

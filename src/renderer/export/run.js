@@ -138,6 +138,7 @@ export function createOutput({ view, api, status, onError }) {
     busy = true;
     try {
       status(kind === 'print' ? 'Bereite Druck vor …' : 'Exportiere …', { sticky: true });
+      await view.html?.ready?.(); // Vorschaubilder eingebetteter HTML-Dateien fertig erzeugen
       const snap = await captureSnapshot(view, { inline: kind === 'html', api });
       const { maxPdfPx } = await api.export.limits();
       const plan = planFor(snap, o, { maxPx: kind === 'png' ? Infinity : maxPdfPx });

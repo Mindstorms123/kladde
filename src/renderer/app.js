@@ -57,7 +57,7 @@ const state = {
 };
 
 let draggedPage = null;
-let sheetMenu = null; // Menü „Blatt ▾“ (Seitenmodus), unten angelegt
+let sheetMenu = null; // Menü „Seite ▾“ (Seitenmodus, Drucken, Exportieren), unten angelegt
 
 const view = new PageView($('#blatt'), {
   onDirty: () => { updateSaveState(); sheetMenu?.refresh(); },
@@ -80,11 +80,8 @@ function status(text, { error = false, sticky = false } = {}) {
   s.textContent = text;
   s.title = text;
   s.classList.toggle('fehler', error);
-  // Volle Werkzeugleiste: Meldung unter der Leiste schweben lassen statt sie wegzuschneiden
-  s.classList.remove('schwebend');
-  if (text && s.getBoundingClientRect().width < 90) s.classList.add('schwebend');
   clearTimeout(statusTimer);
-  if (!sticky && text) statusTimer = setTimeout(() => { s.textContent = ''; s.classList.remove('fehler', 'schwebend'); }, 5000);
+  if (!sticky && text) statusTimer = setTimeout(() => { s.textContent = ''; s.classList.remove('fehler'); }, 5000);
 }
 
 function fehler(e, was) {
@@ -104,7 +101,6 @@ function updateSaveState() {
   $('#speichern').disabled = !dirty || state.saving || view.readOnly;
   const canEdit = !!state.page && !view.readOnly && !state.saving;
   document.querySelectorAll('#medien-werkzeuge button, #text-werkzeuge [data-fmt="code"]').forEach((b) => { b.disabled = !canEdit; });
-  $('#ausgabe-knopf').disabled = !state.page || !view.page;
   if (dirty && !state.saving) {
     status('Ungespeicherte Änderungen', { sticky: true });
     scheduleAutosave();
@@ -967,35 +963,18 @@ const paperMenu = createPaperMenu({
   canEdit: () => !!state.page && !!view.page && !view.readOnly,
   storage: localStorage,
 });
-// Seitenmodus (Blätter im DIN-Format) – Einstellung je Seite, ebenfalls im Vektor-Anhang
+// Drucken & Exportieren
+const output = createOutput({ view, api: k, status, onError: (e, was) => fehler(e, was) });
+// Menü „Seite ▾“: Seitenmodus (Blätter im DIN-Format, je Seite im Vektor-Anhang) + Drucken/Exportieren
 sheetMenu = createSheetMenu({
   button: $('#blatt-knopf'),
   menu: $('#blatt-menue'),
   view,
   canEdit: () => !!state.page && !!view.page && !view.readOnly,
+  hasPage: () => !!state.page && !!view.page,
+  onOutput: (kind) => output.open(kind),
   storage: localStorage,
 });
-
-// Drucken & Exportieren
-const output = createOutput({ view, api: k, status, onError: (e, was) => fehler(e, was) });
-function setOutputMenuOpen(open) {
-  if (open && (!state.page || !view.page)) open = false;
-  $('#ausgabe-menue').classList.toggle('versteckt', !open);
-  $('#ausgabe-knopf').setAttribute('aria-expanded', String(open));
-}
-$('#ausgabe-knopf').addEventListener('click', (e) => { e.stopPropagation(); setOutputMenuOpen($('#ausgabe-menue').classList.contains('versteckt')); });
-document.querySelectorAll('#ausgabe-menue [data-ausgabe]').forEach((b) => b.addEventListener('click', () => {
-  setOutputMenuOpen(false);
-  output.open(b.dataset.ausgabe);
-}));
-document.addEventListener('pointerdown', (e) => {
-  if (!$('#ausgabe-menue').classList.contains('versteckt') && !$('.ausgabe-box').contains(e.target)) setOutputMenuOpen(false);
-}, true);
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('#ausgabe-menue').classList.contains('versteckt')) {
-    e.stopPropagation(); e.preventDefault(); setOutputMenuOpen(false); $('#ausgabe-knopf').focus();
-  }
-}, true);
 
 $('#undo').addEventListener('click', () => view.undo());
 $('#redo').addEventListener('click', () => view.redo());

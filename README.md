@@ -44,8 +44,8 @@ Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt 
 | ✅ | Stift: Druck, Farben, Textmarker, Radierer/Radier-Ende, Rückgängig; Finger scrollt |
 | ✅ | Handschrift aus OneNote wird angezeigt (InkML), sofern Graph sie liefert |
 | ✅ | Papier je Seite (Knopf neben ↶/↷): liniert (eng/normal/weit), kariert (4 mm/5 mm/1 cm), Punkte, Notenlinien, isometrisch; Linienfarbe, rote Randlinie, Standard für neue Seiten |
-| ✅ | Seitenmodus je Seite (Knopf „Blatt ▾“): die endlose Seite als Blätter in DIN A0–A6, hoch/quer, wie in Xournal++ – „+ Blatt darunter“, leeres letztes Blatt entfernen, Papiermuster je Blatt, Warnmarken für Inhalt über Blattgrenzen oder rechts außerhalb, Standard für neue Seiten |
-| ✅ | Eigenes Drucken (`Strg+P`, Knopf „⎙ ▾“): Blätter des Seitenmodus in exakter DIN-Größe, endlose Seite auf DIN-Seiten aufgeteilt (auf Breite verkleinern oder Originalgröße) oder als eine große Seite |
+| ✅ | Seitenmodus je Seite (Menü „Seite ▾“ neben „Papier“): die endlose Seite als Blätter in DIN A0–A6, hoch/quer, wie in Xournal++ – „+ Blatt darunter“, leeres letztes Blatt entfernen, Papiermuster je Blatt, Warnmarken für Inhalt über Blattgrenzen oder rechts außerhalb, Standard für neue Seiten |
+| ✅ | Eigenes Drucken (`Strg+P` oder „Seite ▾“ → Drucken …): Blätter des Seitenmodus in exakter DIN-Größe, endlose Seite auf DIN-Seiten aufgeteilt (auf Breite verkleinern oder Originalgröße) oder als eine große Seite |
 | ✅ | Export als PDF (auch eine riesige Einzelseite), PNG (je Blatt oder ein großes Bild, 1×/2×/3×), eigenständige HTML-Datei (Bilder eingebettet, Tinte als SVG) und Xournal++ (.xopp) |
 | ⚠️ | Papier ist **nur in Kladde** sichtbar: Graph kennt keine Seiten-Linien/-Gitternetz. Die Einstellung reist im Seitenanhang `kladde-ink.json` (Feld `paper`) zu anderen Kladde-Geräten. |
 | ⚠️ | Neue Handschrift wird als **Bild** in OneNote gespeichert – Graph kann keine echte Tinte schreiben. In Kladde bleibt sie als Vektor bearbeitbar (lokal gespeichert). |

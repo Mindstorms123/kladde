@@ -6,6 +6,7 @@ import { contentExtent } from '../seiten/formats.js';
 import { strokeBox } from './document.js';
 
 const KEEP_CLASSES = new Set(['kl-mediabox', 'kl-bg']);
+const HTML_PREVIEW_PREFIX = 'kl-htmlimg-';
 
 /** Element klonen und für die Ausgabe säubern (Bilder behalten ihre angezeigte Adresse) */
 function cleanClone(el) {
@@ -18,6 +19,13 @@ function cleanClone(el) {
         span.className = 'kx-anhang';
         span.textContent = `📎 ${child.getAttribute('data-kl-name') || 'Anhang'}`;
         child.replaceWith(span);
+        continue;
+      }
+      // Eingebettete HTML-Datei: live läuft sie im iframe (Bedienelement); ausgegeben wird ihr
+      // Vorschaubild – dasselbe, das OneNote zeigt
+      if (child.tagName === 'IMG' && (child.getAttribute('data-id') || '').startsWith(HTML_PREVIEW_PREFIX)) {
+        child.removeAttribute('data-kl-hidden');
+        if (!child.getAttribute('src')) child.remove();
         continue;
       }
       if (child.hasAttribute('data-kladde-ui') || child.hasAttribute('data-kl-hidden')
@@ -48,14 +56,18 @@ const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
 
 const RES_PREFIX = 'kladde-res://r/';
 
-/** Bilder (kladde-res://, blob:) als data:-Adressen einbetten – für die eigenständige HTML-Datei */
-async function inlineImages(root, cache, api) {
+/**
+ * Bilder als data:-Adressen einbetten. blob:-Adressen (neue, ungespeicherte Bilder und Vorschaubilder)
+ * immer – das Ausgabefenster kann sie nicht laden; kladde-res:// nur für die eigenständige HTML-Datei.
+ */
+async function inlineImages(root, cache, api, { resources = false } = {}) {
   for (const img of root.querySelectorAll('img')) {
     const src = img.getAttribute('src') || '';
     img.removeAttribute('data-fullres-src');
     img.removeAttribute('data-kl-orig-fullres-src');
     img.removeAttribute('data-kl-orig-src');
     if (!src || src.startsWith('data:')) continue;
+    if (!resources && !src.startsWith('blob:')) continue;
     try {
       if (!cache.has(src)) {
         const load = src.startsWith(RES_PREFIX)
@@ -100,7 +112,7 @@ export async function captureSnapshot(view, { inline = false, api = null } = {})
     if (!r.width || !r.height) continue;
     const clone = cleanClone(el);
     if (!clone.textContent.trim() && !clone.querySelector('img, table, svg')) continue;
-    if (inline) await inlineImages(clone, cache, api);
+    await inlineImages(clone, cache, api, { resources: inline });
     // Lage übernimmt der äußere Block; eigene Positionierung entfernen
     clone.style.position = 'static';
     clone.style.left = clone.style.top = '';
