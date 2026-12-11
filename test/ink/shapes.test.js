@@ -4,6 +4,7 @@ import {
   SHAPE_DEFINITIONS,
   buildShapeStrokes,
   recognizeShape,
+  recognizeThreeStrokeArrow,
   recognizeTwoStrokeArrow,
 } from '../../src/renderer/ink/shapes.js';
 
@@ -569,4 +570,145 @@ test('buildShapeStrokes: generates all menu shapes with Shift 1:1 / 15° snappin
   // Grid produces grid lines + 2 axis arrows
   const grid = buildShapeStrokes('grid', { x: 50, y: 50 }, { x: 250, y: 250 }, { shift: true });
   assert.ok(grid.length > 4);
+});
+
+test('recognizeShape: dense low-pressure pen circles with wobble, overshoot, and slight gap never become 7-/8-gons', () => {
+  const rng = createRng(2026);
+  const makeRealisticCircle = ({ r, aspect = 1, arc = 1, wobble = 0.08, jitter = 1.2, n = 260 }) => {
+    const p1 = rng() * Math.PI * 2;
+    const p2 = rng() * Math.PI * 2;
+    const a1 = (rng() * 2 - 1) * wobble;
+    const a2 = (rng() * 2 - 1) * wobble * 0.6;
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const th = (i / n) * Math.PI * 2 * arc;
+      const mod = 1 + a1 * Math.cos(th + p1) + a2 * Math.cos(2 * th + p2);
+      pts.push({
+        x: 300 + r * mod * Math.cos(th) + (rng() * 2 - 1) * jitter,
+        y: 300 + r * aspect * mod * Math.sin(th) + (rng() * 2 - 1) * jitter,
+        p: 0.01 + rng() * 0.08,
+        t: i * 4,
+      });
+    }
+    return pts;
+  };
+
+  for (const cfg of [
+    { r: 36, aspect: 0.96, arc: 0.91, wobble: 0.07, jitter: 1.0, n: 240 },
+    { r: 54, aspect: 0.92, arc: 1.15, wobble: 0.08, jitter: 1.2, n: 300 },
+    { r: 72, aspect: 0.95, arc: 1.04, wobble: 0.09, jitter: 1.4, n: 360 },
+    { r: 95, aspect: 0.89, arc: 1.18, wobble: 0.07, jitter: 1.5, n: 400 },
+    { r: 64, aspect: 0.98, arc: 0.89, wobble: 0.06, jitter: 1.0, n: 280 },
+  ]) {
+    const res = recognizeShape(makeRealisticCircle(cfg));
+    assert.ok(res, `circle missed for ${JSON.stringify(cfg)}`);
+    assert.equal(res.type, 'circle', `expected circle, got ${res.type}(sides=${res.shape?.sides})`);
+  }
+
+  // Elliptical stroke (aspect ~0.55) with overshoot still becomes ellipse, never polygon
+  const ell = recognizeShape(makeRealisticCircle({ r: 90, aspect: 0.55, arc: 1.12, wobble: 0.05, jitter: 1.2, n: 280 }));
+  assert.equal(ell?.type, 'ellipse');
+});
+
+test('recognizeTwoStrokeArrow & recognizeThreeStrokeArrow: tips, double-arrows, and handwriting negatives', () => {
+  const rng = createRng(314);
+  const makeLine = (a, b, { recognized = true } = {}) => ({
+    id: 'l1',
+    kind: 'pen',
+    color: '#000000',
+    width: 2.5,
+    points: sampleSegment(a, b, 24).map((p, i) => ({ ...p, p: recognized ? 0.5 : 0.04, t: recognized ? 0 : i * 8 })),
+    ...(recognized ? { shape: { type: 'line', start: a, end: b } } : {}),
+  });
+
+  // 1. V-tip straddling / extending slightly past vertical line end (real pen style)
+  const vShaft = makeLine({ x: 704, y: 391 }, { x: 704, y: 499 });
+  const straddleTip = [
+    ...sampleSegment({ x: 686, y: 409 }, { x: 701, y: 362 }, 25),
+    ...sampleSegment({ x: 701, y: 362 }, { x: 726, y: 426 }, 25).slice(1),
+  ].map((p, i) => ({ ...p, p: 0.05 + (i % 5) * 0.02, t: i * 4 }));
+  const straddleArrow = recognizeTwoStrokeArrow(vShaft, straddleTip);
+  assert.equal(straddleArrow?.type, 'arrow');
+  assert.ok(straddleArrow.shape.end.y < 370);
+
+  // 2. Tip on un-snapped straight line
+  const rawShaft = makeLine({ x: 100, y: 300 }, { x: 240, y: 302 }, { recognized: false });
+  const vTipLeft = [
+    ...sampleSegment({ x: 118, y: 286 }, { x: 99, y: 300 }, 8),
+    ...sampleSegment({ x: 99, y: 300 }, { x: 118, y: 314 }, 8).slice(1),
+  ];
+  assert.equal(recognizeTwoStrokeArrow(rawShaft, vTipLeft)?.type, 'arrow');
+
+  // 3. Three-stroke arrow: line + "\" + "/"
+  const hShaft = makeLine({ x: 100, y: 200 }, { x: 240, y: 200 });
+  const barb1 = sampleSegment({ x: 220, y: 182 }, { x: 240, y: 200 }, 10);
+  const barb2 = sampleSegment({ x: 220, y: 218 }, { x: 240, y: 200 }, 10);
+  const threeArrow = recognizeThreeStrokeArrow(hShaft, barb1, barb2);
+  assert.equal(threeArrow?.type, 'arrow');
+
+  // 4. Double arrow: second tip at tail end of an existing arrow (both 2-stroke and 3-stroke)
+  const singleArrow = {
+    id: 'a1',
+    kind: 'pen',
+    color: '#000000',
+    width: 2.5,
+    points: threeArrow.points,
+    shape: threeArrow.shape,
+  };
+  const tailV = [
+    ...sampleSegment({ x: 118, y: 185 }, { x: 100, y: 200 }, 8),
+    ...sampleSegment({ x: 100, y: 200 }, { x: 118, y: 215 }, 8).slice(1),
+  ];
+  const dbl2 = recognizeTwoStrokeArrow(singleArrow, tailV);
+  assert.equal(dbl2?.type, 'double-arrow');
+
+  const tailB1 = sampleSegment({ x: 118, y: 185 }, { x: 100, y: 200 }, 8);
+  const tailB2 = sampleSegment({ x: 118, y: 215 }, { x: 100, y: 200 }, 8);
+  const dbl3 = recognizeThreeStrokeArrow(singleArrow, tailB1, tailB2);
+  assert.equal(dbl3?.type, 'double-arrow');
+
+  // Already double-arrow must not match again
+  const alreadyDbl = { ...singleArrow, shape: dbl2.shape, points: dbl2.points };
+  assert.equal(recognizeTwoStrokeArrow(alreadyDbl, tailV), null);
+
+  // 5. Handwriting & letter negatives near a line (must NEVER become arrows)
+  const underline = makeLine({ x: 100, y: 200 }, { x: 280, y: 200 });
+  // Checkmark ✓ near end of underline
+  const checkmark = [
+    ...sampleSegment({ x: 255, y: 180 }, { x: 268, y: 194 }, 8),
+    ...sampleSegment({ x: 268, y: 194 }, { x: 295, y: 160 }, 10).slice(1),
+  ];
+  assert.equal(recognizeTwoStrokeArrow(underline, checkmark), null);
+
+  // Letter 'v' sitting above underline
+  const letterV = [
+    ...sampleSegment({ x: 248, y: 168 }, { x: 262, y: 192 }, 8),
+    ...sampleSegment({ x: 262, y: 192 }, { x: 276, y: 168 }, 8).slice(1),
+  ];
+  assert.equal(recognizeTwoStrokeArrow(underline, letterV), null);
+
+  // Letter '<' pointing wrong way / above underline
+  const letterLtAbove = [
+    ...sampleSegment({ x: 276, y: 168 }, { x: 256, y: 180 }, 8),
+    ...sampleSegment({ x: 256, y: 180 }, { x: 276, y: 192 }, 8).slice(1),
+  ];
+  assert.equal(recognizeTwoStrokeArrow(underline, letterLtAbove), null);
+
+  // Letter 'x' (crossing two strokes) at end of underline
+  const x1 = sampleSegment({ x: 260, y: 182 }, { x: 284, y: 216 }, 10);
+  const x2 = sampleSegment({ x: 284, y: 182 }, { x: 260, y: 216 }, 10);
+  assert.equal(recognizeThreeStrokeArrow(underline, x1, x2), null);
+
+  // Letter 'k' (vertical stem + '<' at middle)
+  const kStem = makeLine({ x: 100, y: 100 }, { x: 100, y: 180 });
+  const kHook = [
+    ...sampleSegment({ x: 122, y: 124 }, { x: 101, y: 140 }, 8),
+    ...sampleSegment({ x: 101, y: 140 }, { x: 122, y: 158 }, 8).slice(1),
+  ];
+  assert.equal(recognizeTwoStrokeArrow(kStem, kHook), null);
+
+  // Standalone 'v', '<', 'k', 'x' remain unrecognized by recognizeShape
+  assert.equal(recognizeShape(wobblePoints(letterV, 0.5, rng)), null);
+  assert.equal(recognizeShape(wobblePoints(letterLtAbove, 0.5, rng)), null);
+  assert.equal(recognizeShape(wobblePoints(kHook, 0.5, rng)), null);
 });

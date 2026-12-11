@@ -8,7 +8,12 @@ import {
   selectionBoxCorners,
   translateStroke,
 } from './lasso.js';
-import { buildShapeStrokes, recognizeShape, recognizeTwoStrokeArrow } from './shapes.js';
+import {
+  buildShapeStrokes,
+  recognizeShape,
+  recognizeThreeStrokeArrow,
+  recognizeTwoStrokeArrow,
+} from './shapes.js';
 
 const MIN_LOGICAL_WIDTH = 2000;
 const MIN_LOGICAL_HEIGHT = 3000;
@@ -19,7 +24,6 @@ const PALM_REJECTION_MS = 600;
 const ERASER_RADIUS_PX = 8;
 const HOLD_SHAPE_MS = 600;
 const HOLD_MOVE_TOLERANCE_PX = 6;
-const TWO_STROKE_ARROW_MS = 5000;
 const MIN_SHAPE_DRAG_PX = 4;
 
 function clamp(v, min, max) {
@@ -1842,6 +1846,9 @@ export class InkLayer {
 
         if (this._recognizeShapes) {
           const match = recognizeShape(stroke.points);
+          if (this._tryCombineArrow(stroke, match, now)) {
+            return;
+          }
           if (match) {
             const freehandStroke = cloneStroke(stroke);
             const shapeStroke = cloneStroke({
@@ -1851,56 +1858,6 @@ export class InkLayer {
             });
             this._commitRecognizedShape(freehandStroke, shapeStroke, now);
             return;
-          }
-
-          // Optional 2-stroke arrow: line + V-tip drawn shortly after
-          const prevStroke = this._strokes[this._strokes.length - 1];
-          if (
-            prevStroke &&
-            now - this._lastCommittedStrokeTime <= TWO_STROKE_ARROW_MS &&
-            prevStroke.kind === stroke.kind &&
-            prevStroke.color === stroke.color
-          ) {
-            const twoArrow = recognizeTwoStrokeArrow(prevStroke, stroke.points);
-            if (twoArrow) {
-              const prevIdx = this._strokes.length - 1;
-              const prevCopy = cloneStroke(prevStroke);
-              const tipCopy = cloneStroke(stroke);
-              const arrowStroke = cloneStroke({
-                id: prevStroke.id,
-                kind: prevStroke.kind,
-                color: prevStroke.color,
-                width: prevStroke.width,
-                opacity: prevStroke.opacity,
-                points: twoArrow.points.map(clonePoint),
-                shape: twoArrow.shape,
-                source: 'local',
-              });
-              const t0 = this._currentToken;
-              const tMid = Symbol('state');
-              this._currentToken = Symbol('state');
-              this._strokes.splice(prevIdx, 1, arrowStroke);
-              this._undoStack.push({
-                type: 'add',
-                strokes: [cloneStroke(tipCopy)],
-                prevToken: t0,
-              });
-              this._undoStack.push({
-                type: 'replace',
-                removedItems: [
-                  { index: prevIdx, stroke: prevCopy },
-                  { index: prevIdx + 1, stroke: tipCopy },
-                ],
-                addedStrokes: [cloneStroke(arrowStroke)],
-                prevToken: tMid,
-              });
-              this._redoStack = [];
-              this._lastCommittedStrokeTime = now;
-              this._recomputeLogicalSize();
-              this._renderMainCanvas();
-              this._onChange({ added: [cloneStroke(arrowStroke)], removed: [prevCopy] });
-              return;
-            }
           }
         }
 
@@ -1919,6 +1876,97 @@ export class InkLayer {
         this._onChange({ added: [cloneStroke(stroke)], removed: [] });
       }
     }
+  }
+
+  _tryCombineArrow(stroke, match, now) {
+    if (!match) {
+      for (let i = this._strokes.length - 1; i >= 0; i--) {
+        const cand = this._strokes[i];
+        if (cand.kind !== stroke.kind || cand.color !== stroke.color) continue;
+        const twoArrow = recognizeTwoStrokeArrow(cand, stroke.points);
+        if (twoArrow) {
+          this._commitCombinedArrow([i], stroke, twoArrow, now);
+          return true;
+        }
+      }
+    }
+
+    if (!match || match.type === 'line') {
+      const barbCandidates = [];
+      for (let i = this._strokes.length - 1; i >= 0; i--) {
+        const s = this._strokes[i];
+        if (s.kind !== stroke.kind || s.color !== stroke.color) continue;
+        if (!s.shape || s.shape.type === 'line') {
+          barbCandidates.push(i);
+          if (barbCandidates.length >= 6) break;
+        }
+      }
+      for (let i = this._strokes.length - 1; i >= 0; i--) {
+        const shaft = this._strokes[i];
+        if (shaft.kind !== stroke.kind || shaft.color !== stroke.color) continue;
+        for (const bIdx of barbCandidates) {
+          if (bIdx === i) continue;
+          const threeArrow = recognizeThreeStrokeArrow(shaft, this._strokes[bIdx].points, stroke.points);
+          if (threeArrow) {
+            this._commitCombinedArrow([i, bIdx], stroke, threeArrow, now);
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  _commitCombinedArrow(replaceIndices, newStroke, arrowResult, now) {
+    const newIdx = this._strokes.length;
+    const sorted = [...replaceIndices].sort((a, b) => a - b);
+    const shaftStroke = this._strokes[replaceIndices[0]];
+    const tipCopy = cloneStroke(newStroke);
+    const existingRemoved = sorted.map((idx) => ({
+      index: idx,
+      stroke: cloneStroke(this._strokes[idx]),
+    }));
+    const insertAt = sorted[0];
+    for (let k = sorted.length - 1; k >= 0; k--) {
+      this._strokes.splice(sorted[k], 1);
+    }
+
+    const arrowStroke = cloneStroke({
+      id: shaftStroke.id,
+      kind: shaftStroke.kind,
+      color: shaftStroke.color,
+      width: shaftStroke.width,
+      opacity: shaftStroke.opacity,
+      points: arrowResult.points.map(clonePoint),
+      shape: arrowResult.shape,
+      source: 'local',
+    });
+    this._strokes.splice(insertAt, 0, arrowStroke);
+
+    const removedItems = [...existingRemoved, { index: newIdx, stroke: tipCopy }];
+    const t0 = this._currentToken;
+    const tMid = Symbol('state');
+    this._currentToken = Symbol('state');
+    this._undoStack.push({
+      type: 'add',
+      strokes: [cloneStroke(tipCopy)],
+      prevToken: t0,
+    });
+    this._undoStack.push({
+      type: 'replace',
+      removedItems,
+      addedStrokes: [cloneStroke(arrowStroke)],
+      prevToken: tMid,
+    });
+    this._redoStack = [];
+    this._lastCommittedStrokeTime = now;
+    this._recomputeLogicalSize();
+    this._renderMainCanvas();
+    this._onChange({
+      added: [cloneStroke(arrowStroke)],
+      removed: existingRemoved.map((it) => cloneStroke(it.stroke)),
+    });
   }
 
   _commitRecognizedShape(freehandStroke, shapeStroke, now) {

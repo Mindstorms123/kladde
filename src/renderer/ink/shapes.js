@@ -262,6 +262,13 @@ function tryRecognizeLine(pts) {
   };
 }
 
+function isBarbStrokeCandidate(pts) {
+  if (!Array.isArray(pts) || pts.length < 2) return false;
+  const d = dist(pts[0], pts[pts.length - 1]);
+  if (d < 6) return false;
+  return pathLength(pts) / d <= 1.25;
+}
+
 function tryRecognizeSingleStrokeArrow(pts) {
   if (pts.length < 6) return null;
   const start = pts[0];
@@ -272,12 +279,12 @@ function tryRecognizeSingleStrokeArrow(pts) {
     if (d > maxDist) {
       maxDist = d;
       tipIdx = i;
-    } else if (maxDist >= 28 && d < maxDist - 5) {
+    } else if (maxDist >= MIN_SHAPE_SIZE_PX && d < maxDist - 5) {
       // Stop at the first reversal from the shaft tip (avoids picking second visit to tip)
       break;
     }
   }
-  if (maxDist < 28 || tipIdx < 2 || tipIdx >= pts.length - 3) return null;
+  if (maxDist < MIN_SHAPE_SIZE_PX || tipIdx < 2 || tipIdx >= pts.length - 3) return null;
 
   const shaftPts = pts.slice(0, tipIdx + 1);
   const shaftMetrics = checkLineMetrics(shaftPts);
@@ -291,6 +298,8 @@ function tryRecognizeSingleStrokeArrow(pts) {
   let maxBarbDist = 0;
   let maxPosSide = 0;
   let maxNegSide = 0;
+  let maxPosBack = 0;
+  let maxNegBack = 0;
   let maxBackward = 0;
   for (let i = tipIdx + 1; i < pts.length; i++) {
     const vx = pts[i].x - tip.x;
@@ -299,15 +308,19 @@ function tryRecognizeSingleStrokeArrow(pts) {
     if (dTip > maxBarbDist) maxBarbDist = dTip;
     const along = vx * ux + vy * uy; // negative = pointing back along shaft
     const side = -vx * uy + vy * ux;
-    if (along > maxDist * 0.1) return null;
-    if (-along > maxBackward) maxBackward = -along;
+    if (along > maxDist * 0.12) return null;
+    const back = -along;
+    if (back > maxBackward) maxBackward = back;
     if (side > maxPosSide) maxPosSide = side;
+    if (side > 0 && back > maxPosBack) maxPosBack = back;
     if (side < 0 && -side > maxNegSide) maxNegSide = -side;
+    if (side < 0 && back > maxNegBack) maxNegBack = back;
   }
 
-  if (maxBarbDist < 6 || maxBarbDist > maxDist * 0.45) return null;
-  if (maxBackward < 4) return null;
+  if (maxBarbDist < 6 || maxBarbDist > maxDist * 0.52) return null;
+  if (maxBackward < 5) return null;
   if (maxPosSide < 3.5 || maxNegSide < 3.5) return null;
+  if (maxPosBack < 0.28 * maxPosSide || maxNegBack < 0.28 * maxNegSide) return null;
   if (Math.min(maxPosSide, maxNegSide) / Math.max(maxPosSide, maxNegSide) < 0.35) return null;
 
   const angle = Math.atan2(tip.y - start.y, tip.x - start.x);
@@ -325,96 +338,215 @@ function tryRecognizeSingleStrokeArrow(pts) {
   };
 }
 
+function extractShaftCandidates(lineStroke) {
+  if (!lineStroke || !Array.isArray(lineStroke.points) || lineStroke.points.length < 2) return null;
+  const st = lineStroke.shape?.type;
+  if (st === 'double-arrow') return null;
+
+  if (st === 'line' || st === 'arrow') {
+    const start = lineStroke.shape.start || lineStroke.points[0];
+    const end = lineStroke.shape.end || lineStroke.points[lineStroke.points.length - 1];
+    const length = dist(start, end);
+    if (length < MIN_SHAPE_SIZE_PX) return null;
+    if (st === 'arrow') {
+      // Only the tail (start) of an existing single arrow can receive a second tip
+      return [{ start: end, end: start, length, existingType: 'arrow' }];
+    }
+    return [
+      { start, end, length, existingType: 'line' },
+      { start: end, end: start, length, existingType: 'line' },
+    ];
+  }
+
+  if (st !== undefined) return null;
+
+  const shaftPts = deduplicate(lineStroke.points, 0.5);
+  const shaftMetrics = checkLineMetrics(shaftPts);
+  if (!shaftMetrics || shaftMetrics.length < MIN_SHAPE_SIZE_PX) return null;
+  return [
+    { start: shaftMetrics.start, end: shaftMetrics.end, length: shaftMetrics.length, existingType: 'line' },
+    { start: shaftMetrics.end, end: shaftMetrics.start, length: shaftMetrics.length, existingType: 'line' },
+  ];
+}
+
+function matchTipArmsOnCandidate(cand, apex, arm1Pts, arm2Pts) {
+  const d = cand.length;
+  const arm1 = arm1Pts[arm1Pts.length - 1];
+  const arm2 = arm2Pts[arm2Pts.length - 1];
+  const l1 = dist(apex, arm1);
+  const l2 = dist(apex, arm2);
+  if (l1 < 5 || l2 < 5 || l1 > Math.max(45, d * 0.68) || l2 > Math.max(45, d * 0.68)) return null;
+  if (Math.min(l1, l2) / Math.max(l1, l2) < 0.35) return null;
+  if (pathLength(arm1Pts) / l1 > 1.28 || pathLength(arm2Pts) / l2 > 1.28) return null;
+
+  const ux = (cand.end.x - cand.start.x) / d;
+  const uy = (cand.end.y - cand.start.y) / d;
+  const v1x = arm1.x - apex.x;
+  const v1y = arm1.y - apex.y;
+  const v2x = arm2.x - apex.x;
+  const v2y = arm2.y - apex.y;
+
+  const back1 = -(v1x * ux + v1y * uy);
+  const back2 = -(v2x * ux + v2y * uy);
+  const side1 = -v1x * uy + v1y * ux;
+  const side2 = -v2x * uy + v2y * ux;
+
+  if (back1 < 3 || back2 < 3) return null;
+  if (side1 * side2 >= 0) return null;
+  if (Math.abs(side1) < 3.5 || Math.abs(side2) < 3.5) return null;
+
+  const cosOpen = clamp((v1x * v2x + v1y * v2y) / (l1 * l2), -1, 1);
+  const openAngle = Math.acos(cosOpen);
+  if (openAngle < 25 * DEG || openAngle > 125 * DEG) return null;
+
+  // Bisector of arms must point backward so tip points along shaft direction u
+  const bx = -(v1x / l1 + v2x / l2);
+  const by = -(v1y / l1 + v2y / l2);
+  const bLen = Math.hypot(bx, by);
+  if (bLen < 1e-4) return null;
+  const bisectorDotU = (bx * ux + by * uy) / bLen;
+  if (bisectorDotU < Math.cos(34 * DEG)) return null;
+
+  // Proximity to shaft endpoint: either apex is close, or shaft end sits inside the straddling arms
+  let minTipDist = Infinity;
+  for (const p of arm1Pts) {
+    const dd = dist(p, cand.end);
+    if (dd < minTipDist) minTipDist = dd;
+  }
+  for (const p of arm2Pts) {
+    const dd = dist(p, cand.end);
+    if (dd < minTipDist) minTipDist = dd;
+  }
+  const maxNear = Math.max(12, Math.min(28, 0.22 * d));
+  if (minTipDist > maxNear) return null;
+
+  const dx = apex.x - cand.end.x;
+  const dy = apex.y - cand.end.y;
+  const along = dx * ux + dy * uy;
+  const perp = -dx * uy + dy * ux;
+  const apexDist = Math.hypot(dx, dy);
+  const apexClose = apexDist <= Math.max(25, Math.min(30, 0.15 * d));
+  const straddlingAhead = along > 0 && along <= Math.max(34, 0.3 * d) && Math.abs(perp) <= Math.max(16, 0.16 * d);
+  if (!apexClose && !straddlingAhead) return null;
+
+  const angle = Math.atan2(cand.end.y - cand.start.y, cand.end.x - cand.start.x);
+  const snapped = snapAngle45(angle, 6 * DEG);
+  const ext = along > 4 ? along : 0;
+  const b = {
+    x: cand.start.x + Math.cos(snapped) * (d + ext),
+    y: cand.start.y + Math.sin(snapped) * (d + ext),
+  };
+  const headLen = clamp((l1 + l2) / 2, 9, 26);
+
+  if (cand.existingType === 'arrow') {
+    const startPt = b;
+    const endPt = { x: cand.start.x, y: cand.start.y };
+    return {
+      type: 'double-arrow',
+      points: sampleArrowPoints(startPt, endPt, { doubleEnded: true, headLen }),
+      shape: { type: 'double-arrow', start: startPt, end: endPt },
+    };
+  }
+
+  return {
+    type: 'arrow',
+    points: sampleArrowPoints(cand.start, b, { headLen }),
+    shape: { type: 'arrow', start: { x: cand.start.x, y: cand.start.y }, end: b },
+  };
+}
+
 /**
- * Optionally combines a recently drawn line stroke and a newly drawn V-shaped tip stroke
- * into a single arrow shape.
+ * Optionally combines a line (or existing single arrow) and a newly drawn V-shaped tip stroke
+ * into a single arrow or double-arrow shape.
  *
  * @param {object} lineStroke
  * @param {Array<{ x: number, y: number }>} tipRawPoints
- * @returns {{ type: 'arrow', points: Array<object>, shape: object } | null}
+ * @returns {{ type: 'arrow' | 'double-arrow', points: Array<object>, shape: object } | null}
  */
 export function recognizeTwoStrokeArrow(lineStroke, tipRawPoints) {
-  if (!lineStroke || !Array.isArray(lineStroke.points) || lineStroke.points.length < 2) return null;
-  const shaftPts = deduplicate(lineStroke.points, 0.5);
-  const shaftMetrics = lineStroke.shape?.type === 'line'
-    ? {
-        start: lineStroke.shape.start || shaftPts[0],
-        end: lineStroke.shape.end || shaftPts[shaftPts.length - 1],
-        length: dist(
-          lineStroke.shape.start || shaftPts[0],
-          lineStroke.shape.end || shaftPts[shaftPts.length - 1],
-        ),
-      }
-    : checkLineMetrics(shaftPts);
-  if (!shaftMetrics || shaftMetrics.length < MIN_SHAPE_SIZE_PX) return null;
+  const candidates = extractShaftCandidates(lineStroke);
+  if (!candidates) return null;
 
   const tipPts = deduplicate(tipRawPoints, 0.5);
   if (tipPts.length < 3) return null;
+  const shaftLen = candidates[0].length;
   const tipLen = pathLength(tipPts);
-  if (tipLen < 12 || tipLen > shaftMetrics.length * 1.15) return null;
+  if (tipLen < 12 || tipLen > Math.max(80, shaftLen * 1.4)) return null;
 
-  // Test which endpoint of the shaft the tip attaches to
-  const candidates = [
-    { start: shaftMetrics.start, end: shaftMetrics.end },
-    { start: shaftMetrics.end, end: shaftMetrics.start },
+  // Locate the V apex as the point farthest from the tip's endpoint chord
+  const tStart = tipPts[0];
+  const tEnd = tipPts[tipPts.length - 1];
+  let apexIdx = -1;
+  let maxChordDist = 0;
+  for (let i = 1; i < tipPts.length - 1; i++) {
+    const cd = pointToSegmentDist(tipPts[i], tStart, tEnd);
+    if (cd > maxChordDist) {
+      maxChordDist = cd;
+      apexIdx = i;
+    }
+  }
+  if (apexIdx <= 0 || maxChordDist < 5) return null;
+
+  const arm1Pts = tipPts.slice(0, apexIdx + 1).reverse();
+  const arm2Pts = tipPts.slice(apexIdx);
+  for (const cand of candidates) {
+    const res = matchTipArmsOnCandidate(cand, tipPts[apexIdx], arm1Pts, arm2Pts);
+    if (res) return res;
+  }
+  return null;
+}
+
+/**
+ * Combines a line (or existing single arrow) and two separate straight barb strokes
+ * (e.g. "\" and "/") meeting at an endpoint into an arrow or double-arrow.
+ *
+ * @param {object} lineStroke
+ * @param {Array<{ x: number, y: number }>} barb1RawPoints
+ * @param {Array<{ x: number, y: number }>} barb2RawPoints
+ * @returns {{ type: 'arrow' | 'double-arrow', points: Array<object>, shape: object } | null}
+ */
+export function recognizeThreeStrokeArrow(lineStroke, barb1RawPoints, barb2RawPoints) {
+  const candidates = extractShaftCandidates(lineStroke);
+  if (!candidates) return null;
+
+  const b1 = deduplicate(barb1RawPoints, 0.5);
+  const b2 = deduplicate(barb2RawPoints, 0.5);
+  if (!isBarbStrokeCandidate(b1) || !isBarbStrokeCandidate(b2)) return null;
+
+  const len1 = dist(b1[0], b1[b1.length - 1]);
+  const len2 = dist(b2[0], b2[b2.length - 1]);
+  const ends1 = [
+    { pt: b1[0], arm: b1.slice() },
+    { pt: b1[b1.length - 1], arm: b1.slice().reverse() },
+  ];
+  const ends2 = [
+    { pt: b2[0], arm: b2.slice() },
+    { pt: b2[b2.length - 1], arm: b2.slice().reverse() },
   ];
 
-  for (const cand of candidates) {
-    const d = dist(cand.start, cand.end);
-    const ux = (cand.end.x - cand.start.x) / d;
-    const uy = (cand.end.y - cand.start.y) / d;
-
-    // Apex of tip should be closest to cand.end and roughly at the middle of tipPts
-    let bestIdx = -1;
-    let bestDist = Infinity;
-    for (let i = 1; i < tipPts.length - 1; i++) {
-      const dd = dist(tipPts[i], cand.end);
-      if (dd < bestDist) {
-        bestDist = dd;
-        bestIdx = i;
+  let bestPair = null;
+  let bestGap = Infinity;
+  for (const e1 of ends1) {
+    for (const e2 of ends2) {
+      const g = dist(e1.pt, e2.pt);
+      if (g < bestGap) {
+        bestGap = g;
+        bestPair = { e1, e2 };
       }
     }
-    if (bestIdx <= 0 || bestDist > Math.max(18, 0.18 * d)) continue;
+  }
+  if (!bestPair || bestGap > Math.max(16, 0.35 * Math.min(len1, len2))) return null;
 
-    // Check first and second arm go to opposite sides and point backward along shaft
-    const arm1Pts = tipPts.slice(0, bestIdx + 1).reverse();
-    const arm2Pts = tipPts.slice(bestIdx);
-    const arm1 = arm1Pts[arm1Pts.length - 1];
-    const arm2 = arm2Pts[arm2Pts.length - 1];
-    const l1 = dist(tipPts[bestIdx], arm1);
-    const l2 = dist(tipPts[bestIdx], arm2);
-    if (l1 < 5 || l2 < 5 || l1 > d * 0.5 || l2 > d * 0.5) continue;
-    if (Math.min(l1, l2) / Math.max(l1, l2) < 0.35) continue;
+  const apex = {
+    x: (bestPair.e1.pt.x + bestPair.e2.pt.x) / 2,
+    y: (bestPair.e1.pt.y + bestPair.e2.pt.y) / 2,
+  };
+  const arm1Pts = [apex, ...bestPair.e1.arm];
+  const arm2Pts = [apex, ...bestPair.e2.arm];
 
-    const v1x = arm1.x - tipPts[bestIdx].x;
-    const v1y = arm1.y - tipPts[bestIdx].y;
-    const v2x = arm2.x - tipPts[bestIdx].x;
-    const v2y = arm2.y - tipPts[bestIdx].y;
-
-    const back1 = -(v1x * ux + v1y * uy);
-    const back2 = -(v2x * ux + v2y * uy);
-    const side1 = -v1x * uy + v1y * ux;
-    const side2 = -v2x * uy + v2y * ux;
-
-    if (back1 < 3 || back2 < 3) continue;
-    if (side1 * side2 >= 0) continue; // must be on opposite sides of shaft
-    if (Math.abs(side1) < 3.5 || Math.abs(side2) < 3.5) continue;
-
-    // Both arms should be reasonably straight (reject loops/curves)
-    if (pathLength(arm1Pts) / l1 > 1.25 || pathLength(arm2Pts) / l2 > 1.25) continue;
-
-    const angle = Math.atan2(cand.end.y - cand.start.y, cand.end.x - cand.start.x);
-    const snapped = snapAngle45(angle, 6 * DEG);
-    const b = {
-      x: cand.start.x + Math.cos(snapped) * d,
-      y: cand.start.y + Math.sin(snapped) * d,
-    };
-    const headLen = clamp((l1 + l2) / 2, 9, 26);
-    return {
-      type: 'arrow',
-      points: sampleArrowPoints(cand.start, b, { headLen }),
-      shape: { type: 'arrow', start: { x: cand.start.x, y: cand.start.y }, end: b },
-    };
+  for (const cand of candidates) {
+    const res = matchTipArmsOnCandidate(cand, apex, arm1Pts, arm2Pts);
+    if (res) return res;
   }
   return null;
 }
@@ -429,34 +561,35 @@ function extractClosedLoop(pts) {
 
   const totalLen = pathLength(pts);
   const startEndDist = dist(pts[0], pts[n - 1]);
-  if (startEndDist > Math.max(26, 0.34 * bounds.diag)) return null;
+  if (startEndDist > Math.max(36, 0.45 * bounds.diag)) return null;
 
+  // Trim overlapping / overshot ends by finding the closest approach near the ends
   let loopPts = pts;
-  if (startEndDist > Math.max(18, 0.22 * bounds.diag)) {
-    // Allow small overshoot trim within 12% of ends
-    const maxHead = Math.floor(n * 0.12);
-    const minTail = Math.ceil(n * 0.88);
-    let bestI = 0;
-    let bestJ = n - 1;
-    let bestD = startEndDist;
-    for (let i = 0; i <= maxHead; i++) {
-      for (let j = minTail; j < n; j++) {
-        const d = dist(pts[i], pts[j]);
-        if (d < bestD) {
-          bestD = d;
-          bestI = i;
-          bestJ = j;
-        }
+  const maxHead = Math.floor(n * 0.2);
+  const minTail = Math.ceil(n * 0.74);
+  let bestI = 0;
+  let bestJ = n - 1;
+  let bestD = startEndDist;
+  for (let i = 0; i <= maxHead; i++) {
+    for (let j = minTail; j < n; j++) {
+      if (j - i < Math.max(6, Math.floor(n * 0.55))) continue;
+      const d = dist(pts[i], pts[j]);
+      if (d < bestD) {
+        bestD = d;
+        bestI = i;
+        bestJ = j;
       }
     }
-    if (bestD > Math.max(18, 0.2 * bounds.diag)) return null;
+  }
+  if (bestD < startEndDist * 0.8 || startEndDist > Math.max(14, 0.16 * bounds.diag)) {
+    if (bestD > Math.max(24, 0.28 * bounds.diag)) return null;
     loopPts = pts.slice(bestI, bestJ + 1);
   }
 
   const loopLen = pathLength(loopPts);
-  if (loopLen < 0.78 * totalLen) return null;
+  if (loopLen < 0.72 * totalLen) return null;
   const closedDist = dist(loopPts[0], loopPts[loopPts.length - 1]);
-  if (closedDist > Math.max(22, 0.25 * bounds.diag) || closedDist > 0.24 * loopLen) {
+  if (closedDist > Math.max(26, 0.34 * bounds.diag) || closedDist > 0.28 * loopLen) {
     return null;
   }
 
@@ -504,9 +637,9 @@ function extractClosedLoop(pts) {
     else if (da < -0.005) negSteps++;
   }
   const absTotal = Math.abs(totalAngle);
-  if (absTotal < 4.8 || absTotal > 7.8) return null;
+  if (absTotal < 4.9 || absTotal > 7.6) return null;
   const dominantSteps = totalAngle >= 0 ? posSteps : negSteps;
-  if (dominantSteps / Math.max(1, posSteps + negSteps) < 0.78) return null;
+  if (dominantSteps / Math.max(1, posSteps + negSteps) < 0.76) return null;
 
   return { pts: resampled, bounds: loopBounds, centroid: { x: cx, y: cy }, area, perim, iq };
 }
@@ -865,11 +998,77 @@ function extractPolygonVertices(loop) {
   }
   const outwardSagittaRatio = sagEdges > 0 ? sagRatioSum / sagEdges : 0;
 
+  // Measure chord sagitta and vertex-vs-edge-interior turning concentration on the loop itself
+  let chordSagSum = 0;
+  let chordSagEdges = 0;
+  let sumVertexTurn = 0;
+  let sumMidTurn = 0;
+  let sharpCornerCount = 0;
+  const nVerts = refined.length;
+  for (let i = 0; i < nVerts; i++) {
+    const startI = orderedIdx[i];
+    const endI = i + 1 < nVerts ? orderedIdx[i + 1] : orderedIdx[0] + m;
+    const span = endI - startI;
+    const midI = startI + Math.floor(span / 2);
+    const pStart = rotated[startI % m];
+    const pMid = rotated[midI % m];
+    const pEnd = rotated[endI % m];
+
+    const a1x = pMid.x - pStart.x;
+    const a1y = pMid.y - pStart.y;
+    const a2x = pEnd.x - pMid.x;
+    const a2y = pEnd.y - pMid.y;
+    const midTurn = Math.abs(Math.atan2(a1x * a2y - a1y * a2x, a1x * a2x + a1y * a2y));
+    sumMidTurn += midTurn;
+
+    const chordLen = dist(pStart, pEnd);
+    if (chordLen > 1e-4 && span >= 3) {
+      let nx = (pEnd.y - pStart.y) / chordLen;
+      let ny = -(pEnd.x - pStart.x) / chordLen;
+      const mx = (pStart.x + pEnd.x) / 2;
+      const my = (pStart.y + pEnd.y) / 2;
+      if ((mx - centroid.x) * nx + (my - centroid.y) * ny < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      const s1 = startI + Math.floor(span * 0.25);
+      const s2 = startI + Math.ceil(span * 0.75);
+      let sagSum = 0;
+      let cnt = 0;
+      for (let k = s1; k <= s2; k++) {
+        const p = rotated[k % m];
+        sagSum += (p.x - pStart.x) * nx + (p.y - pStart.y) * ny;
+        cnt++;
+      }
+      chordSagSum += (sagSum / Math.max(1, cnt)) / chordLen;
+      chordSagEdges++;
+    }
+
+    const prevStartI = i === 0 ? orderedIdx[nVerts - 1] - m : orderedIdx[i - 1];
+    const prevMidI = prevStartI + Math.floor((startI - prevStartI) / 2);
+    const pPrevMid = rotated[(prevMidI + m) % m];
+    const v1x = pStart.x - pPrevMid.x;
+    const v1y = pStart.y - pPrevMid.y;
+    const vTurn = Math.abs(Math.atan2(v1x * a1y - v1y * a1x, v1x * a1x + v1y * a1y));
+    sumVertexTurn += vTurn;
+    if (vTurn >= 24 * DEG && vTurn >= 2.0 * Math.max(midTurn, 0.08)) {
+      sharpCornerCount++;
+    }
+  }
+
+  const chordSagRatio = chordSagEdges > 0 ? chordSagSum / chordSagEdges : 0;
+  const cornerConcentration = sumVertexTurn / Math.max(1e-4, sumVertexTurn + sumMidTurn);
+  const turnRatio = sumVertexTurn / Math.max(1e-4, sumMidTurn);
+
   return {
     vertices: refined,
     rms: Math.sqrt(sumSq / m),
     maxErr,
     outwardSagittaRatio,
+    chordSagRatio,
+    cornerConcentration,
+    turnRatio,
+    sharpCornerCount,
   };
 }
 
@@ -1177,26 +1376,50 @@ export function recognizeShape(rawPoints) {
   const poly = extractPolygonVertices(loop);
   const polyCandidate = poly ? classifyAndSnapPolygon(poly, loop) : null;
 
-  // Decide between ellipse/circle and polygon
-  const ellipseOk = ellipse && ellipse.rmsNorm <= 0.088 && ellipse.maxNorm <= 0.18;
+  // Decide between ellipse/circle and polygon using fit error, chord sagitta, and corner concentration
+  const ellipseOk = ellipse && ellipse.rmsNorm <= 0.11 && ellipse.maxNorm <= 0.23;
 
   if (polyCandidate && poly) {
     const n = poly.vertices.length;
-    if (!ellipseOk) return polyCandidate;
+    const hasCorners =
+      n <= 4
+        ? poly.chordSagRatio <= 0.08 && poly.cornerConcentration >= 0.68
+        : n <= 6
+          ? poly.sharpCornerCount >= n - 1 &&
+            poly.cornerConcentration >= 0.72 &&
+            poly.chordSagRatio <= 0.048
+          : poly.sharpCornerCount >= n - 1 &&
+            poly.cornerConcentration >= 0.76 &&
+            poly.turnRatio >= 2.6 &&
+            poly.chordSagRatio <= 0.034;
 
-    if (n <= 4) {
-      // Triangles and quads with lower fit error than ellipse win clearly
-      if (poly.rms < ellipse.rms * 0.85 || poly.rms / loop.bounds.diag < 0.042) {
+    if (hasCorners) {
+      if (n >= 7 && ellipse && !(poly.rms < ellipse.rms * 0.65)) {
+        // Never classify a shape as a 7-/8-gon unless it fits much tighter than an ellipse
+      } else if (!ellipseOk) {
         return polyCandidate;
-      }
-    } else {
-      // Pentagons..octagons win over ellipse only when edges are clearly straight
-      if (
-        poly.outwardSagittaRatio <= 0.048 &&
-        poly.rms / loop.bounds.diag <= 0.036 &&
-        poly.rms < ellipse.rms * 0.78
-      ) {
-        return polyCandidate;
+      } else if (n <= 4) {
+        // Triangles and quads with lower fit error than ellipse win clearly
+        if (poly.rms < ellipse.rms * 0.85 || poly.rms / loop.bounds.diag < 0.042) {
+          return polyCandidate;
+        }
+      } else if (n <= 6) {
+        if (
+          poly.outwardSagittaRatio <= 0.048 &&
+          poly.rms / loop.bounds.diag <= 0.036 &&
+          poly.rms < ellipse.rms * 0.78
+        ) {
+          return polyCandidate;
+        }
+      } else {
+        // 7-/8-gons require very straight edges and a much tighter fit than an ellipse
+        if (
+          poly.outwardSagittaRatio <= 0.036 &&
+          poly.rms / loop.bounds.diag <= 0.028 &&
+          poly.rms < ellipse.rms * 0.65
+        ) {
+          return polyCandidate;
+        }
       }
     }
   }
