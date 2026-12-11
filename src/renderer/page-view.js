@@ -7,10 +7,10 @@ import { encodeInkPayload } from './ink-sync/codec.js';
 import { findInkAttachment, buildInkAttachmentCommands, INK_BOX_DATA_ID, INK_DATA_ID, INK_ATTACHMENT_NAME } from './ink-sync/commands.js';
 import {
   diffContainer, titleCommand, newOutlineCommand, newMediaBoxCommand, newInkCommand, replaceInkCommand, deleteInkCommand,
-  blocksOfContainer, escapeText,
+  blocksOfContainer, escapeText, closeSelfClosingObjects,
 } from './patch.js';
 import { MediaController } from './media/controller.js';
-import { collectReferencedParts } from './media/logic.js';
+import { collectReferencedParts, isBackgroundDataId, isMediaBoxDataId } from './media/logic.js';
 import { CodeController } from './code/controller.js';
 
 const RES_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
@@ -114,7 +114,7 @@ function cleanExportNode(el) {
   const c = exportDoc.importNode(el, true);
   const walk = (n) => {
     if (n.nodeType !== 1) return;
-    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox', 'kl-inkdata', 'kl-code-active']) n.classList.remove(cls);
+    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox', 'kl-bg', 'kl-inkdata', 'kl-code-active']) n.classList.remove(cls);
     if (!n.getAttribute('class')) n.removeAttribute('class');
     n.removeAttribute('contenteditable');
     n.removeAttribute('data-kl-hidden');
@@ -147,6 +147,7 @@ export class PageView {
     onAttachmentOpen = () => {},
     onAttachmentSaveAs = () => {},
     onAttachmentMenu = () => {},
+    onMenu = null,
     onStatus = () => {},
     onConfirm = async () => true,
   } = {}) {
@@ -163,7 +164,7 @@ export class PageView {
     this.page = null;
     this._dirtyText = false;
     this._hasOfflineInk = false;
-    this.media = new MediaController(this, { onStatus, onConfirm });
+    this.media = new MediaController(this, { onStatus, onConfirm, onMenu });
     this.code = new CodeController(this, { onStatus });
     document.execCommand('defaultParagraphSeparator', false, 'p');
   }
@@ -195,8 +196,8 @@ export class PageView {
     this._inkAttachment = findInkAttachment(this.baseHtml);
     this._inkAttachmentNext = null;
 
-    const doc = new DOMParser().parseFromString(content.html || '', 'text/html');
-    const baseDoc = baseHtml ? new DOMParser().parseFromString(baseHtml, 'text/html') : doc;
+    const doc = new DOMParser().parseFromString(closeSelfClosingObjects(content.html), 'text/html');
+    const baseDoc = baseHtml ? new DOMParser().parseFromString(closeSelfClosingObjects(baseHtml), 'text/html') : doc;
     const title = doc.querySelector('title')?.textContent ?? meta.title ?? '';
     this.originalTitle = baseDoc.querySelector('title')?.textContent ?? meta.title ?? '';
     this.createdMeta = baseDoc.querySelector('meta[name="created"]')?.getAttribute('content') || '';
@@ -263,8 +264,10 @@ export class PageView {
         const target = el.getAttribute('id') || (dataId ? `#${dataId}` : null);
         if (!target) continue;
         el.classList.add('kl-outline');
-        if (dataId.startsWith('kl-mediabox-')) {
+        if (isMediaBoxDataId(dataId)) {
+          // Kladde-Medienbox; kl-bg-… = Hintergrund (hinter Text und Tinte, nicht auswählbar)
           el.classList.add('kl-mediabox');
+          if (isBackgroundDataId(dataId)) el.classList.add('kl-bg');
         } else {
           if (!isAbs(el)) el.classList.add('kl-flow');
           if (!readOnly) el.setAttribute('contenteditable', 'true');
@@ -282,6 +285,8 @@ export class PageView {
     contentEl.addEventListener('beforeinput', (e) => { if (this.saving) e.preventDefault(); });
     contentEl.addEventListener('input', () => this._markDirty());
     contentEl.addEventListener('click', (e) => this._onContentClick(e));
+    // Freie Seitenfläche (auch über Hintergrundbildern, die zeigerdurchlässig sind) → neuer Textblock
+    page.addEventListener('click', (e) => { if (e.target === page) this._onContentClick(e); });
     contentEl.addEventListener('contextmenu', (e) => this._onContentContextMenu(e));
     contentEl.addEventListener('change', () => this._markDirty());
     page.addEventListener('pointerdown', (e) => this._onPagePointerDown(e), true);
@@ -720,7 +725,7 @@ export class PageView {
 
 /** Erzeugt HTML und PNG-Binärdaten für eine Offline-Kopie bei Änderungskonflikt. */
 export async function buildConflictCopyPayload(currentHtml, inkAfter, copyTitle) {
-  const doc = new DOMParser().parseFromString(currentHtml || '', 'text/html');
+  const doc = new DOMParser().parseFromString(closeSelfClosingObjects(currentHtml), 'text/html');
   let titleEl = doc.querySelector('title');
   if (!titleEl) {
     titleEl = doc.createElement('title');

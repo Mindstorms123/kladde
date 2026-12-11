@@ -15,6 +15,15 @@
 const norm = (h) => String(h).replace(/[ \t\r\n]+/g, ' ').trim();
 
 /**
+ * Graph liefert Anhänge als selbstschließendes <object … />. Im HTML-Parser bleibt <object> dann offen
+ * (und begrenzt den Gültigkeitsbereich von </div>), sodass alle folgenden Elemente darin verschwinden.
+ * Vor dem Parsen in <object …></object> umschreiben.
+ */
+export function closeSelfClosingObjects(html) {
+  return String(html || '').replace(/<object\b((?:[^>"']|"[^"]*"|'[^']*')*?)\s*\/>/gi, '<object$1></object>');
+}
+
+/**
  * @param {string} containerTarget  Ziel für append, falls keine Anker vorhanden ("body", generierte id oder "#data-id")
  * @param {Array<{id:string,html:string}>} original
  * @param {Array<{id:string|null,html:string}>} current
@@ -169,7 +178,7 @@ function parseStylePx(style, prop, fallback) {
  * Berechnet alle Text-PATCH-Befehle aus gespeichertem Ausgangs-HTML und aktuellem HTML
  * (ohne sichtbares DOM – z. B. beim späteren Synchronisieren aus der Offline-Warteschlange).
  */
-export function diffHtmlDocuments(baseHtml, currentHtml, parseHtml = (h) => new DOMParser().parseFromString(h || '', 'text/html')) {
+export function diffHtmlDocuments(baseHtml, currentHtml, parseHtml = (h) => new DOMParser().parseFromString(closeSelfClosingObjects(h), 'text/html')) {
   const baseDoc = parseHtml(baseHtml || '');
   const currDoc = parseHtml(currentHtml || '');
   const baseTitle = baseDoc.querySelector('title')?.textContent ?? '';
