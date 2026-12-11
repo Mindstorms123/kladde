@@ -6,12 +6,13 @@ Reines ES-Modul-Paket für Freihand-Stifteingabe, InkML-Import und PNG-Gruppenex
 
 ### `ink-layer.js`
 - `export class InkLayer`
-  - `constructor(host, { scroller = host, onChange = () => {} } = {})`
+  - `constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {} } = {})`
     Legt ein Größen-Element (`>= 2000×3000` CSS-px, wächst beim Zeichnen nach unten/rechts mit) sowie zwei `<canvas>`-Ebenen (Hauptebene + inkrementelle Vorschau-Ebene) absolut in `host` an.
-  - `setEnabled(on)` — bei `false` werden Pointer-Events durchgereicht (`pointer-events: none`), Striche bleiben sichtbar.
-  - `setTool(tool)` / `getTool()` — `{ kind: 'pen' | 'highlighter' | 'eraser', color: '#rrggbb', width: number }`.
+  - `setEnabled(on)` — bei `false` werden Pointer-Events durchgereicht (`pointer-events: none`) und eine aktive Auswahl aufgehoben; Striche bleiben sichtbar.
+  - `setTool(tool)` / `getTool()` — `{ kind: 'pen' | 'highlighter' | 'eraser' | 'lasso', color: '#rrggbb', width: number }`.
   - `setStrokes(strokes)` / `getStrokes()` — lädt bzw. kopiert alle Striche (inkl. `source` und unverändertem `groupId`).
-  - `undo()`, `redo()`, `canUndo()`, `canRedo()` — Rückgängig/Wiederholen pro Strich bzw. pro Radier-Wischbewegung.
+  - `hasSelection()`, `getSelection()`, `clearSelection()`, `deleteSelection()`, `recolorSelection(color)` — Auswahlverwaltung für das Lasso-Werkzeug (inkl. `onSelectionChange(ids)`-Callback).
+  - `undo()`, `redo()`, `canUndo()`, `canRedo()` — Rückgängig/Wiederholen pro Strich, Radier-Wischbewegung bzw. Auswahlaktion (Verschieben, Skalieren, Löschen, Einfügen/Duplizieren, Umfärben).
   - `isDirty()`, `markSaved()` — Änderungsstatus seit `setStrokes`/`markSaved`.
   - `redraw()` — Aktualisiert Canvas-Geometrie (inkl. `devicePixelRatio`) und zeichnet sichtbare Striche neu.
   - `destroy()` — Entfernt Listener, `ResizeObserver`, Animations-Frames und erzeugte DOM-Elemente.
@@ -28,12 +29,20 @@ Reines ES-Modul-Paket für Freihand-Stifteingabe, InkML-Import und PNG-Gruppenex
 - `parseInkML(xmlString)` — liefert `Stroke[]` (`source: 'inkml'`) in CSS-px (96 dpi).
   Unterstützt `definitions` (`context`, `inkSource`, `traceFormat`, `channelProperties` mit `resolution`, `brush`/`brushProperty` inkl. `rasterOp="maskPen"` → `highlighter`), `traceGroup`/`trace` mit Vererbung von `contextRef`/`brushRef`, mit und ohne `inkml:`-Präfix, sowie W3C-InkML-2011-§6-Traces (`!`, `'`, `"` inkl. Sticky-Modus und aneinanderstoßenden Werten).
 
+### `lasso.js` (ohne DOM-Zugriff auf Modulebene, direkt in Node importierbar)
+- `pointInPolygon(x, y, polygon)` / `strokeInLasso(stroke, polygon)` / `selectStrokesInLasso(strokes, polygon)` — Ray-Casting-Auswahl (≥ 50 % der Punkte innerhalb).
+- `translateStroke(stroke, dx, dy)` / `scaleStroke(stroke, anchorX, anchorY, scale)` / `computeProportionalScale(...)` / `hitTestSelectionBox(...)` — Verschieben, proportionales Skalieren (inkl. Strichbreite) und Griff-Treffertest.
+
+### `groups.js` (ohne DOM-Zugriff auf Modulebene, direkt in Node importierbar)
+- `planInkSave(localGroups, strokes, generateId)` — Entscheidungslogik zum Speichern von Gruppen (bei Herauswandern nach links/oben altes Bild löschen und neu gruppieren, sonst per `replace` aktualisieren).
+
 ### Demo
 - Starten mit `npx electron src/renderer/ink/demo-main.cjs` (lädt `demo.html` + `demo.js`).
 
 ## Bekannte Grenzen
 - **Canvas-Kachelung:** Haupt- und Vorschau-Canvas decken den sichtbaren `scroller`-Bereich plus 384 CSS-px Puffer ab (Kantenlänge begrenzt auf `16384` Gerätepixel), statt ein einzelnes riesiges Canvas für sehr große Seiten anzulegen.
-- **Radiergummi:** Löscht jeweils ganze berührte Striche (kein Teilstrich-Zerschneiden).
+- **Radiergummi:** Löscht jeweils ganze berührte Striche (kein Teilstrich-Zerschneiden); nur Stift-Radierende (`buttons 32` / `button 5`).
+- **Lasso-Auswahl:** Über Werkzeug `lasso` oder temporär per Stift-Seitentaste B (`buttons 2`/`3`, `button 2`) bzw. mittlerer Taste (`buttons 4`, `button 1`). Verschieben im Rahmen (Stift/Maus/Finger), proportionales Skalieren an den Ecken, Tastatur (`Entf`/`Rücktaste`, `Strg+C`/`X`/`V`/`D`, `Esc`, Pfeiltasten ±1 px bzw. ±10 px mit `Umschalt`). Drehen ist nicht implementiert.
 - **Cursor-Darstellung:** Verwendet SVG-Data-URLs in CSS `cursor`, setzt also `img-src data:` in der CSP voraus (Fallback ist `crosshair`).
 - **InkML-Umfang:** Unterstützt die für Freihand/OneNote relevanten Elemente (`X`, `Y`, `F`, `T`, Standard-Längeneinheiten, `dev` mit `1/<einheit>`-Auflösung); fortgeschrittene InkML-Features wie `mapping`-Matrizen, `brushProperty` für variable Marker-Tip-Rotation oder `canvasTransform` werden ignoriert.
 - **Touch-Eingabe:** Ein-Finger-Scrollen mit Trägheit; Zwei-Finger-Gesten (Pinch-Zoom) werden ignoriert. Bei aktivem oder in den letzten 600 ms gesehenem Stift werden Touch-Events zur Handballen-Unterdrückung verworfen.

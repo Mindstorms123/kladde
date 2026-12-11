@@ -7,6 +7,10 @@ function createMockDom() {
     return {
       globalAlpha: 1,
       fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
       setTransform() {},
       clearRect() {},
       save() {},
@@ -18,6 +22,10 @@ function createMockDom() {
       lineTo() {},
       closePath() {},
       fill() {},
+      stroke() {},
+      strokeRect() {},
+      fillRect() {},
+      setLineDash() {},
       rect() {},
       clip() {},
     };
@@ -108,6 +116,7 @@ function createMockDom() {
     Element: MockElement,
   };
 
+  const docListeners = new Map();
   const doc = {
     defaultView: win,
     documentElement: null,
@@ -115,12 +124,35 @@ function createMockDom() {
     createElement(tag) {
       return new MockElement(tag, doc);
     },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    dispatchKeyDown(event) {
+      let defaultPrevented = false;
+      const ev = {
+        type: 'keydown',
+        target: null,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        preventDefault() { defaultPrevented = true; },
+        stopPropagation() {},
+        ...event,
+      };
+      for (const fn of docListeners.get('keydown') || []) fn(ev);
+      return defaultPrevented;
+    },
   };
 
   const scroller = new MockElement('div', doc);
   const host = new MockElement('div', doc);
   scroller.appendChild(host);
-  return { host, scroller, win };
+  return { host, scroller, win, doc };
 }
 
 test('InkLayer: tool state, setStrokes/getStrokes copy & groupId, undo/redo, dirty tracking', () => {
@@ -271,5 +303,213 @@ test('InkLayer: pen eraser button (buttons & 32 / button===5) and touch scroll +
   // setEnabled(false) sets pointer-events: none
   layer.setEnabled(false);
   assert.equal(preview.style.pointerEvents, 'none');
+  layer.destroy();
+});
+
+test('InkLayer: pen Taste B (buttons 2/3) & middle button (buttons 4) trigger lasso, contextmenu suppressed', () => {
+  const { host, scroller } = createMockDom();
+  const selections = [];
+  const layer = new InkLayer(host, { scroller, onSelectionChange: (ids) => selections.push(ids) });
+  const preview = host.children.filter((c) => c.tagName === 'CANVAS')[1];
+
+  layer.setStrokes([
+    {
+      id: 's1',
+      kind: 'pen',
+      color: '#000000',
+      width: 3,
+      opacity: 1,
+      points: [{ x: 100, y: 100, p: 0.5, t: 0 }, { x: 120, y: 120, p: 0.5, t: 10 }],
+    },
+    {
+      id: 's2',
+      kind: 'pen',
+      color: '#000000',
+      width: 3,
+      opacity: 1,
+      points: [{ x: 400, y: 400, p: 0.5, t: 0 }, { x: 420, y: 420, p: 0.5, t: 10 }],
+    },
+  ]);
+
+  // Taste B pressed while pen touches (buttons: 3 = tip 1 | barrel 2) — must NOT erase s1!
+  preview.dispatch('pointerdown', { pointerId: 3, pointerType: 'pen', button: 2, buttons: 2, clientX: 80, clientY: 80 });
+  preview.dispatch('pointermove', { pointerId: 3, pointerType: 'pen', buttons: 3, clientX: 150, clientY: 80 });
+  preview.dispatch('pointermove', { pointerId: 3, pointerType: 'pen', buttons: 3, clientX: 150, clientY: 150 });
+  preview.dispatch('pointermove', { pointerId: 3, pointerType: 'pen', buttons: 3, clientX: 80, clientY: 150 });
+  preview.dispatch('pointerup', { pointerId: 3, pointerType: 'pen', button: 2, buttons: 0, clientX: 80, clientY: 150 });
+
+  assert.equal(layer.getStrokes().length, 2);
+  assert.deepEqual(layer.getSelection(), ['s1']);
+  assert.equal(layer.hasSelection(), true);
+  assert.deepEqual(selections, [['s1']]);
+
+  // Contextmenu suppressed right after pen event
+  let ctxPrevented = false;
+  preview.dispatch('contextmenu', { preventDefault() { ctxPrevented = true; } });
+  assert.equal(ctxPrevented, true);
+
+  // Middle pen button (buttons: 4) selects s2
+  preview.dispatch('pointerdown', { pointerId: 4, pointerType: 'pen', button: 1, buttons: 4, clientX: 380, clientY: 380 });
+  preview.dispatch('pointermove', { pointerId: 4, pointerType: 'pen', buttons: 4, clientX: 450, clientY: 380 });
+  preview.dispatch('pointermove', { pointerId: 4, pointerType: 'pen', buttons: 4, clientX: 450, clientY: 450 });
+  preview.dispatch('pointermove', { pointerId: 4, pointerType: 'pen', buttons: 4, clientX: 380, clientY: 450 });
+  preview.dispatch('pointerup', { pointerId: 4, pointerType: 'pen', button: 1, buttons: 0, clientX: 380, clientY: 450 });
+
+  assert.deepEqual(layer.getSelection(), ['s2']);
+  layer.destroy();
+});
+
+test('InkLayer: lasso move, proportional scale, recolor, delete, and undo/redo', () => {
+  const { host, scroller } = createMockDom();
+  const changes = [];
+  const layer = new InkLayer(host, { scroller, onChange: (c) => changes.push(c) });
+  const preview = host.children.filter((c) => c.tagName === 'CANVAS')[1];
+
+  layer.setTool({ kind: 'lasso' });
+  assert.equal(layer.getTool().kind, 'lasso');
+
+  layer.setStrokes([
+    {
+      id: 'st1',
+      groupId: 'grp-1',
+      kind: 'pen',
+      color: '#1d2a44',
+      width: 4,
+      opacity: 1,
+      points: [{ x: 100, y: 100, p: 0.5, t: 0 }, { x: 200, y: 200, p: 0.5, t: 10 }],
+    },
+  ]);
+
+  // Draw lasso around st1 with mouse
+  preview.dispatch('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: 80, clientY: 80 });
+  preview.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 220, clientY: 80 });
+  preview.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 220, clientY: 220 });
+  preview.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 80, clientY: 220 });
+  preview.dispatch('pointerup', { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 0, clientX: 80, clientY: 220 });
+  assert.deepEqual(layer.getSelection(), ['st1']);
+
+  // Move selection by (+50, +30) by dragging inside box
+  preview.dispatch('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: 150, clientY: 150 });
+  preview.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 200, clientY: 180 });
+  preview.dispatch('pointerup', { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 0, clientX: 200, clientY: 180 });
+
+  let s = layer.getStrokes()[0];
+  assert.equal(s.id, 'st1');
+  assert.equal(s.groupId, 'grp-1');
+  assert.equal(s.points[0].x, 150);
+  assert.equal(s.points[0].y, 130);
+  assert.equal(changes.length, 1);
+
+  // Undo move -> back to (100, 100)
+  assert.equal(layer.undo(), true);
+  s = layer.getStrokes()[0];
+  assert.equal(s.points[0].x, 100);
+  assert.equal(s.points[0].y, 100);
+  assert.equal(layer.redo(), true);
+  assert.equal(layer.getStrokes()[0].points[0].x, 150);
+
+  // Scale using SE corner handle (bounds of st1 at 150..250, 130..230 with width 4 & margin 6)
+  // Compute approximate SE corner: ~259, ~239
+  const origWidth = layer.getStrokes()[0].width;
+  preview.dispatch('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: 259, clientY: 239 });
+  preview.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 310, clientY: 290 });
+  preview.dispatch('pointerup', { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 0, clientX: 310, clientY: 290 });
+
+  s = layer.getStrokes()[0];
+  assert.equal(s.id, 'st1');
+  assert.equal(s.groupId, 'grp-1');
+  assert.ok(s.width > origWidth * 1.3, `expected scaled width (${s.width}) >> ${origWidth}`);
+
+  // Recolor selection
+  assert.equal(layer.recolorSelection('#c8322d'), true);
+  assert.equal(layer.getStrokes()[0].color, '#c8322d');
+  assert.equal(layer.undo(), true);
+  assert.equal(layer.getStrokes()[0].color, '#1d2a44');
+  assert.equal(layer.redo(), true);
+  assert.equal(layer.getStrokes()[0].color, '#c8322d');
+
+  // Delete selection
+  assert.equal(layer.deleteSelection(), true);
+  assert.equal(layer.getStrokes().length, 0);
+  assert.equal(layer.hasSelection(), false);
+  assert.equal(layer.undo(), true);
+  assert.equal(layer.getStrokes().length, 1);
+
+  layer.destroy();
+});
+
+test('InkLayer: touch drags selection when not palm rejected, keyboard shortcuts (arrows, Esc, Del, Ctrl+C/X/V/D)', () => {
+  const { host, scroller, doc } = createMockDom();
+  const layer = new InkLayer(host, { scroller });
+  const preview = host.children.filter((c) => c.tagName === 'CANVAS')[1];
+
+  layer.setStrokes([
+    {
+      id: 'st1',
+      groupId: 'grp-9',
+      kind: 'pen',
+      color: '#000000',
+      width: 3,
+      opacity: 1,
+      points: [{ x: 100, y: 100, p: 0.5, t: 0 }, { x: 140, y: 140, p: 0.5, t: 10 }],
+    },
+  ]);
+
+  // Select with lasso
+  layer.setTool({ kind: 'lasso' });
+  preview.dispatch('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: 80, clientY: 80 });
+  preview.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 160, clientY: 80 });
+  preview.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 160, clientY: 160 });
+  preview.dispatch('pointermove', { pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 80, clientY: 160 });
+  preview.dispatch('pointerup', { pointerId: 1, pointerType: 'mouse', button: 0, buttons: 0, clientX: 80, clientY: 160 });
+  assert.deepEqual(layer.getSelection(), ['st1']);
+
+  // Touch drag inside selection box moves stroke (no pen active so not palm rejected)
+  preview.dispatch('pointerdown', { pointerId: 10, pointerType: 'touch', clientX: 120, clientY: 120 });
+  preview.dispatch('pointermove', { pointerId: 10, pointerType: 'touch', clientX: 130, clientY: 140 });
+  preview.dispatch('pointerup', { pointerId: 10, pointerType: 'touch', clientX: 130, clientY: 140 });
+  assert.equal(layer.getStrokes()[0].points[0].x, 110);
+  assert.equal(layer.getStrokes()[0].points[0].y, 120);
+
+  // Arrow keys: 1px normal, 10px with Shift
+  assert.equal(doc.dispatchKeyDown({ key: 'ArrowRight' }), true);
+  assert.equal(layer.getStrokes()[0].points[0].x, 111);
+  assert.equal(doc.dispatchKeyDown({ key: 'ArrowDown', shiftKey: true }), true);
+  assert.equal(layer.getStrokes()[0].points[0].y, 130);
+
+  // Ctrl+D duplicates with new ID and NO groupId
+  assert.equal(doc.dispatchKeyDown({ key: 'd', ctrlKey: true }), true);
+  assert.equal(layer.getStrokes().length, 2);
+  const dup = layer.getStrokes()[1];
+  assert.notEqual(dup.id, 'st1');
+  assert.equal(dup.groupId, undefined);
+  assert.deepEqual(layer.getSelection(), [dup.id]);
+
+  // Ctrl+C & Ctrl+V pastes with new ID and NO groupId
+  assert.equal(doc.dispatchKeyDown({ key: 'c', ctrlKey: true }), true);
+  assert.equal(doc.dispatchKeyDown({ key: 'v', ctrlKey: true }), true);
+  assert.equal(layer.getStrokes().length, 3);
+  const pasted = layer.getStrokes()[2];
+  assert.notEqual(pasted.id, dup.id);
+  assert.equal(pasted.groupId, undefined);
+
+  // Ctrl+X cuts selected pasted stroke
+  assert.equal(doc.dispatchKeyDown({ key: 'x', ctrlKey: true }), true);
+  assert.equal(layer.getStrokes().length, 2);
+  assert.equal(layer.hasSelection(), false);
+
+  // Ctrl+V pastes from cut clipboard
+  assert.equal(doc.dispatchKeyDown({ key: 'v', ctrlKey: true }), true);
+  assert.equal(layer.getStrokes().length, 3);
+  assert.equal(layer.hasSelection(), true);
+
+  // Escape clears selection
+  assert.equal(doc.dispatchKeyDown({ key: 'Escape' }), true);
+  assert.equal(layer.hasSelection(), false);
+
+  // Ignored when target is an input
+  assert.equal(doc.dispatchKeyDown({ key: 'v', ctrlKey: true, target: { closest: () => ({}) } }), false);
+  assert.equal(layer.getStrokes().length, 3);
+
   layer.destroy();
 });

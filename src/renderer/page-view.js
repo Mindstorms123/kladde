@@ -1,7 +1,8 @@
 // Anzeige und Bearbeitung einer OneNote-Seite (Text + Stift)
 import { InkLayer } from './ink/ink-layer.js';
 import { parseInkML } from './ink/inkml.js';
-import { clusterStrokes, strokesBounds, renderStrokesToPNG } from './ink/render.js';
+import { renderStrokesToPNG } from './ink/render.js';
+import { planInkSave } from './ink/groups.js';
 import {
   diffContainer, titleCommand, newOutlineCommand, newInkCommand, replaceInkCommand, deleteInkCommand,
   blocksOfContainer, escapeText,
@@ -114,6 +115,7 @@ export class PageView {
   constructor(scroller, {
     onDirty = () => {},
     onModeChange = () => {},
+    onSelectionChange = () => {},
     onAttachmentOpen = () => {},
     onAttachmentSaveAs = () => {},
     onAttachmentMenu = () => {},
@@ -121,6 +123,7 @@ export class PageView {
     this.scroller = scroller;
     this.onDirty = onDirty;
     this.onModeChange = onModeChange;
+    this.onSelectionChange = onSelectionChange;
     this.onAttachmentOpen = onAttachmentOpen;
     this.onAttachmentSaveAs = onAttachmentSaveAs;
     this.onAttachmentMenu = onAttachmentMenu;
@@ -272,7 +275,11 @@ export class PageView {
     if (queued && Object.keys(this.localInk.groups).length !== Object.keys(localInk?.groups || {}).length) {
       this._hasOfflineInk = true;
     }
-    this.editInk = new InkLayer(page, { scroller: this.scroller, onChange: () => this._markDirty() });
+    this.editInk = new InkLayer(page, {
+      scroller: this.scroller,
+      onChange: () => this._markDirty(),
+      onSelectionChange: (ids) => this.onSelectionChange(ids),
+    });
     this.editInk.setStrokes(strokes);
     this.editInk.markSaved();
     this._inkPending = false;
@@ -316,6 +323,12 @@ export class PageView {
     this.editInk?.setTool(this.tool);
   }
 
+  hasSelection() { return !!this.editInk?.hasSelection(); }
+  getSelection() { return this.editInk?.getSelection() ?? []; }
+  clearSelection() { return this.editInk?.clearSelection() ?? false; }
+  deleteSelection() { return this.editInk?.deleteSelection() ?? false; }
+  recolorSelection(color) { return this.editInk?.recolorSelection(color) ?? false; }
+
   undo() { if (this.mode === 'pen') this.editInk?.undo(); else document.execCommand('undo'); }
   redo() { if (this.mode === 'pen') this.editInk?.redo(); else document.execCommand('redo'); }
 
@@ -328,6 +341,7 @@ export class PageView {
   _onPagePointerDown(e) {
     if (this.autoPen && this.mode === 'pen' && e.pointerType === 'touch') return; // Finger scrollt
     if (this.autoPen && this.mode === 'pen' && e.pointerType === 'mouse' && e.button === 0 && !e.altKey) {
+      if (this.tool.kind === 'lasso' || this.editInk?.hasSelection()) return;
       this.setMode('text');
     }
   }
@@ -469,64 +483,25 @@ export class PageView {
 
     const textChanged = textCommands.length > 0;
 
-    // Zeichnungen: bestehende Basis-Gruppen aktualisieren, neue Striche möglichst an eine passende Gruppe anhängen
-    // (das Bild kann nur nach rechts/unten wachsen, weil das positionierte div nicht verschoben werden kann)
+    // Zeichnungen: bestehende Gruppen aktualisieren (oder bei Herauswandern links/oben neu anlegen),
+    // neue Striche möglichst an eine passende Gruppe anhängen
     const groupsAfter = {};
-    const savedIds = new Set();
+    let savedIds = new Set();
     if (this._inkDirty() || this._hasOfflineInk) {
       const strokes = this.editInk.getStrokes();
-      const byGroup = new Map();
-      const fresh = [];
-      for (const s of strokes) {
-        savedIds.add(s.id);
-        if (s.groupId && this.localInk.groups[s.groupId]) {
-          if (!byGroup.has(s.groupId)) byGroup.set(s.groupId, []);
-          byGroup.get(s.groupId).push(s);
-        } else fresh.push(s);
-      }
-      const final = new Map();
-      for (const [gid, g] of Object.entries(this.localInk.groups)) {
-        const now = byGroup.get(gid) || [];
-        final.set(gid, {
-          bounds: { left: g.left, top: g.top, width: g.width, height: g.height },
-          strokes: now,
-          existed: true,
-          changed: g.strokes.map((s) => s.id).join(',') !== now.map((s) => s.id).join(','),
-        });
-      }
-      const NAH = 48;
-      for (const cluster of clusterStrokes(fresh, 32)) {
-        const b0 = strokesBounds(cluster, 6);
-        const b = { left: Math.floor(b0.left), top: Math.floor(b0.top), width: Math.ceil(b0.width), height: Math.ceil(b0.height) };
-        let target = null;
-        for (const f of final.values()) {
-          if (!f.strokes.length) continue;
-          const g = f.bounds;
-          const near = b.left < g.left + g.width + NAH && b.left + b.width > g.left - NAH
-            && b.top < g.top + g.height + NAH && b.top + b.height > g.top - NAH;
-          if (near && b.left >= g.left - 2 && b.top >= g.top - 2) { target = f; break; }
-        }
-        if (target) {
-          const g = target.bounds;
-          g.width = Math.max(g.left + g.width, b.left + b.width) - g.left;
-          g.height = Math.max(g.top + g.height, b.top + b.height) - g.top;
-          target.strokes.push(...cluster);
-          target.changed = true;
+      const plan = planInkSave(this.localInk.groups, strokes, uid);
+      savedIds = plan.savedIds;
+      for (const act of plan.actions) {
+        if (act.action === 'delete') {
+          inkCommands.push(deleteInkCommand(act.groupId));
         } else {
-          final.set(uid(), { bounds: b, strokes: [...cluster], existed: false, changed: true });
+          binaries.push({ name: act.partName, type: 'image/png', data: await pngBytes(act.strokes, act.bounds) });
+          inkCommands.push(act.action === 'replace'
+            ? replaceInkCommand({ groupId: act.groupId, partName: act.partName, width: act.bounds.width, height: act.bounds.height })
+            : newInkCommand({ groupId: act.groupId, partName: act.partName, ...act.bounds }));
         }
       }
-      for (const [gid, f] of final) {
-        if (f.existed && !f.strokes.length) { inkCommands.push(deleteInkCommand(gid)); continue; }
-        if (f.changed) {
-          const part = f.existed ? `ink${gid}${uid().slice(0, 6)}` : `ink${gid}`;
-          binaries.push({ name: part, type: 'image/png', data: await pngBytes(f.strokes, f.bounds) });
-          inkCommands.push(f.existed
-            ? replaceInkCommand({ groupId: gid, partName: part, width: f.bounds.width, height: f.bounds.height })
-            : newInkCommand({ groupId: gid, partName: part, ...f.bounds }));
-        }
-        groupsAfter[gid] = { ...f.bounds, strokes: f.strokes.map(stripStroke) };
-      }
+      Object.assign(groupsAfter, plan.groupsAfter);
     } else {
       Object.assign(groupsAfter, this.localInk.groups);
     }
@@ -675,11 +650,6 @@ export async function buildConflictCopyPayload(currentHtml, inkAfter, copyTitle)
     doc.body.append(div);
   }
   return { copyHtml: `<!DOCTYPE html>${doc.documentElement.outerHTML}`, binaries };
-}
-
-function stripStroke(s) {
-  const { groupId, source, ...rest } = s;
-  return rest;
 }
 
 async function pngBytes(strokes, bounds) {

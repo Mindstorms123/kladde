@@ -54,15 +54,16 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .marke { font-weight: 700; letter-spacing: .02em; color: var(--tinte-2); margin-right: 6px; }
 .gruppe { display: flex; gap: 2px; align-items: center; padding-right: 10px; border-right: 1px solid var(--linie); }
 .gruppe.versteckt { display: none; }
-.rechts { margin-left: auto; display: flex; gap: 6px; align-items: center; }
-.status { color: var(--grau); font-size: 13px; min-width: 9em; text-align: right; }
+.rechts { margin-left: auto; display: flex; gap: 6px; align-items: center; min-width: 0; flex: 1 1 0; justify-content: flex-end; }
+.status { color: var(--grau); font-size: 13px; min-width: 0; flex: 0 1 auto; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rechts > :not(.status) { flex: none; }
 .status.fehler { color: var(--gefahr); }
 #speichern:not(:disabled) { background: var(--akzent); color: #fff; }
 .warteschlange { background: #f3e4b8; border: 1px solid #d1b567; color: #5c4300; font-size: 13px; font-weight: 600; }
 .warteschlange.versteckt { display: none; }
 
 /* Globale Suche */
-.suche-box { position: relative; min-width: 220px; flex: 0 1 280px; }
+.suche-box { position: relative; min-width: 150px; flex: 0 1 260px; }
 #suche { width: 100%; border: 1px solid var(--linie); border-radius: 6px; padding: 5px 9px; background: var(--blatt); min-height: 32px; }
 .suche-ergebnisse {
   position: absolute; top: calc(100% + 4px); left: 0; width: 420px; max-width: 85vw; max-height: 60vh;

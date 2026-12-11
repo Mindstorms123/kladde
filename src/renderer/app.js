@@ -65,6 +65,7 @@ let statusTimer = null;
 function status(text, { error = false, sticky = false } = {}) {
   const s = $('#status');
   s.textContent = text;
+  s.title = text;
   s.classList.toggle('fehler', error);
   clearTimeout(statusTimer);
   if (!sticky && text) statusTimer = setTimeout(() => { s.textContent = ''; s.classList.remove('fehler'); }, 5000);
@@ -735,9 +736,13 @@ function selectTool(btn, tool) {
   view.setTool(tool);
 }
 const width = () => Number($('#breite').value);
-document.querySelectorAll('[data-pen]').forEach((b) => b.addEventListener('click', () => selectTool(b, { kind: 'pen', color: b.dataset.pen, width: width() })));
+document.querySelectorAll('[data-pen]').forEach((b) => b.addEventListener('click', () => {
+  if (view.hasSelection()) view.recolorSelection(b.dataset.pen);
+  selectTool(b, { kind: 'pen', color: b.dataset.pen, width: width() });
+}));
 document.querySelectorAll('[data-marker]').forEach((b) => b.addEventListener('click', () => selectTool(b, { kind: 'highlighter', color: b.dataset.marker, width: width() * 5 })));
 $('[data-eraser]').addEventListener('click', (e) => selectTool(e.currentTarget, { kind: 'eraser' }));
+$('[data-lasso]').addEventListener('click', (e) => selectTool(e.currentTarget, { kind: 'lasso' }));
 $('#breite').addEventListener('change', () => {
   const t = view.tool;
   if (t.kind === 'pen') view.setTool({ width: width() });
