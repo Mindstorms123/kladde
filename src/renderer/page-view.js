@@ -353,8 +353,9 @@ export class PageView {
     return !!this.page && (this._dirtyText || this._inkDirty());
   }
 
-  setMode(mode) {
+  setMode(mode, { auto = false } = {}) {
     this.mode = mode;
+    this._penByHover = mode === 'pen' && auto;
     if (!this.page) return;
     const pen = mode === 'pen' && !this.readOnly;
     if (pen) this.media?.deselect();
@@ -387,14 +388,17 @@ export class PageView {
 
   // Stift nähert sich im Textmodus → automatisch in den Stiftmodus
   _onPenHover(e) {
-    if (this.autoPen && e.pointerType === 'pen' && this.mode === 'text' && !this.readOnly) this.setMode('pen');
+    if (this.autoPen && e.pointerType === 'pen' && this.mode === 'text' && !this.readOnly) this.setMode('pen', { auto: true });
   }
 
   // Maus/Finger tippt im Stiftmodus → zurück zum Text (nur bei automatischer Erkennung)
   _onPagePointerDown(e) {
     if (this.autoPen && this.mode === 'pen' && e.pointerType === 'touch') return; // Finger scrollt
     if (this.autoPen && this.mode === 'pen' && e.pointerType === 'mouse' && e.button === 0 && !e.altKey) {
-      if (this.tool.kind === 'lasso' || this.editInk?.hasSelection()) return;
+      // Nur zurück zu Text, wenn der Stiftmodus automatisch (Stift genähert) kam und frei gezeichnet wird –
+      // wer „Stift“ selbst wählt oder Formen/Radierer/Lasso nutzt, zeichnet mit der Maus
+      if (!this._penByHover || this.tool.kind !== 'pen' && this.tool.kind !== 'highlighter') return;
+      if (this.editInk?.hasSelection()) return;
       this.setMode('text');
     }
   }

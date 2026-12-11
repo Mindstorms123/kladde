@@ -60,6 +60,45 @@ export function selectStrokesInLasso(strokes, polygon) {
   return ids;
 }
 
+export function translateShapeMeta(shape, dx, dy) {
+  if (!shape || typeof shape !== 'object') return shape;
+  const next = { ...shape };
+  if (shape.start) next.start = { x: shape.start.x + dx, y: shape.start.y + dy };
+  if (shape.end) next.end = { x: shape.end.x + dx, y: shape.end.y + dy };
+  if (shape.center) next.center = { x: shape.center.x + dx, y: shape.center.y + dy };
+  if (Number.isFinite(shape.cx)) next.cx = shape.cx + dx;
+  if (Number.isFinite(shape.cy)) next.cy = shape.cy + dy;
+  if (Number.isFinite(shape.left)) next.left = shape.left + dx;
+  if (Number.isFinite(shape.top)) next.top = shape.top + dy;
+  if (Array.isArray(shape.vertices)) {
+    next.vertices = shape.vertices.map((v) => ({ x: v.x + dx, y: v.y + dy }));
+  }
+  return next;
+}
+
+export function scaleShapeMeta(shape, anchorX, anchorY, scale) {
+  if (!shape || typeof shape !== 'object') return shape;
+  const sx = (x) => anchorX + (x - anchorX) * scale;
+  const sy = (y) => anchorY + (y - anchorY) * scale;
+  const next = { ...shape };
+  if (shape.start) next.start = { x: sx(shape.start.x), y: sy(shape.start.y) };
+  if (shape.end) next.end = { x: sx(shape.end.x), y: sy(shape.end.y) };
+  if (shape.center) next.center = { x: sx(shape.center.x), y: sy(shape.center.y) };
+  if (Number.isFinite(shape.cx)) next.cx = sx(shape.cx);
+  if (Number.isFinite(shape.cy)) next.cy = sy(shape.cy);
+  if (Number.isFinite(shape.left)) next.left = sx(shape.left);
+  if (Number.isFinite(shape.top)) next.top = sy(shape.top);
+  if (Number.isFinite(shape.width)) next.width = shape.width * scale;
+  if (Number.isFinite(shape.height)) next.height = shape.height * scale;
+  if (Number.isFinite(shape.r)) next.r = shape.r * scale;
+  if (Number.isFinite(shape.rx)) next.rx = shape.rx * scale;
+  if (Number.isFinite(shape.ry)) next.ry = shape.ry * scale;
+  if (Array.isArray(shape.vertices)) {
+    next.vertices = shape.vertices.map((v) => ({ x: sx(v.x), y: sy(v.y) }));
+  }
+  return next;
+}
+
 /**
  * Translates a stroke by (dx, dy), returning a new stroke object.
  *
@@ -69,7 +108,7 @@ export function selectStrokesInLasso(strokes, polygon) {
  * @returns {object}
  */
 export function translateStroke(stroke, dx, dy) {
-  return {
+  const next = {
     ...stroke,
     points: (stroke.points || []).map((pt) => ({
       x: pt.x + dx,
@@ -78,6 +117,10 @@ export function translateStroke(stroke, dx, dy) {
       t: pt.t ?? 0,
     })),
   };
+  if (stroke.shape !== undefined) {
+    next.shape = translateShapeMeta(stroke.shape, dx, dy);
+  }
+  return next;
 }
 
 /**
@@ -91,7 +134,7 @@ export function translateStroke(stroke, dx, dy) {
  */
 export function scaleStroke(stroke, anchorX, anchorY, scale) {
   const baseWidth = Number.isFinite(stroke.width) && stroke.width > 0 ? stroke.width : 2;
-  return {
+  const next = {
     ...stroke,
     width: Math.max(0.25, baseWidth * scale),
     points: (stroke.points || []).map((pt) => ({
@@ -101,6 +144,10 @@ export function scaleStroke(stroke, anchorX, anchorY, scale) {
       t: pt.t ?? 0,
     })),
   };
+  if (stroke.shape !== undefined) {
+    next.shape = scaleShapeMeta(stroke.shape, anchorX, anchorY, scale);
+  }
+  return next;
 }
 
 /**

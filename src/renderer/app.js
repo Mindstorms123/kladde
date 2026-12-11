@@ -752,6 +752,7 @@ $('#suche').addEventListener('focus', (e) => {
 
 // ---------- Modus & Werkzeuge ----------
 let recognizeShapes = localStorage.getItem('formenErkennen') === '1';
+let snapEnabled = localStorage.getItem('einrasten') !== '0';
 let currentPenColor = '#1d2a44';
 
 const ERASER_PRESETS = new Map([[6, 'S'], [14, 'M'], [28, 'L']]);
@@ -806,6 +807,14 @@ function updateShapeRecognitionBtn() {
 }
 updateShapeRecognitionBtn();
 
+function updateSnapBtn() {
+  const btn = $('#einrasten');
+  if (!btn) return;
+  btn.classList.toggle('aktiv', snapEnabled);
+  btn.setAttribute('aria-pressed', String(snapEnabled));
+}
+updateSnapBtn();
+
 function showMode(m) {
   document.querySelectorAll('#modus button').forEach((b) => b.classList.toggle('aktiv', b.dataset.mode === m));
   $('#text-werkzeuge').classList.toggle('versteckt', m !== 'text');
@@ -816,6 +825,7 @@ function showMode(m) {
     setEraserMenuOpen(false);
   }
   view.editInk?.setShapeRecognition(recognizeShapes);
+  view.editInk?.setSnapEnabled?.(snapEnabled);
 }
 
 document.querySelectorAll('#modus button').forEach((b) => b.addEventListener('click', () => view.setMode(b.dataset.mode)));
@@ -908,25 +918,18 @@ $('#formen-erkennen').addEventListener('click', () => {
   updateShapeRecognitionBtn();
   view.editInk?.setShapeRecognition(recognizeShapes);
 });
+$('#einrasten')?.addEventListener('click', () => {
+  snapEnabled = !snapEnabled;
+  localStorage.setItem('einrasten', snapEnabled ? '1' : '0');
+  updateSnapBtn();
+  view.editInk?.setSnapEnabled?.(snapEnabled);
+});
 $('#breite').addEventListener('change', () => {
   const t = view.tool;
   if (t.kind === 'pen' || t.kind === 'shape') view.setTool({ width: width() });
   if (t.kind === 'highlighter') view.setTool({ width: width() * 5 });
 });
 
-// Beim Aufziehen einer Form oder Radieren mit der Maus soll autoPen nicht sofort in den Textmodus wechseln
-$('#blatt').addEventListener('pointerdown', (e) => {
-  if (
-    view.autoPen &&
-    view.mode === 'pen' &&
-    e.pointerType === 'mouse' &&
-    e.button === 0 &&
-    (view.tool?.kind === 'shape' || view.tool?.kind === 'eraser')
-  ) {
-    view.autoPen = false;
-    Promise.resolve().then(() => { view.autoPen = true; });
-  }
-}, true);
 
 for (const b of [$('#undo'), $('#redo')]) b.addEventListener('mousedown', (e) => e.preventDefault());
 $('#undo').addEventListener('click', () => view.undo());
