@@ -50,6 +50,14 @@ const makeApi = (call) => ({
     preview: (token, width, height) => call('html:preview', token, width, height),
     openWindow: (token, opts) => call('html:openWindow', token, opts),
   },
+  export: {
+    limits: () => call('export:limits'),
+    print: (html, opts) => call('export:print', html, opts),
+    renderPdf: (html) => call('export:renderPdf', html),
+    capture: (html, sections, opts) => call('export:capture', html, sections, opts),
+    save: (req) => call('export:save', req),
+    resource: (resId) => call('export:resource', resId),
+  },
   app: { openExternal: (url) => call('app:openExternal', url), info: () => call('app:info') },
   demo: {
     setOffline: (v) => call('demo:setOffline', v),

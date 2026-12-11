@@ -13,6 +13,8 @@ import { searchIndexEntries, mergeSearchResults } from './search-logic.js';
 import { isModifiedConflict, formatConflictTitle } from './queue-logic.js';
 import * as htmlEmbed from './html-embed/index.js';
 import { HTML_SCHEME, createThrottle } from './html-embed/logic.js';
+import { renderPdf, printHtml, capturePng, MAX_PDF_PX } from './export/render.js';
+import { saveExportFiles } from './export/files.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER = path.join(here, '..', 'renderer');
@@ -516,6 +518,17 @@ function registerIpc() {
     icon: path.join(here, '..', '..', 'build', 'icons', '512x512.png'),
     openExternal: openExternalThrottled,
   })));
+  // Drucken & Exportieren (Dokument baut der Renderer, siehe src/renderer/export/)
+  ipcMain.handle('export:limits', wrap(async () => ({ maxPdfPx: MAX_PDF_PX })));
+  ipcMain.handle('export:print', wrap(async (html, opts) => printHtml(String(html || ''), opts || {})));
+  ipcMain.handle('export:renderPdf', wrap(async (html) => renderPdf(String(html || ''))));
+  ipcMain.handle('export:capture', wrap(async (html, sections, opts) => capturePng(String(html || ''), sections || [], opts || {})));
+  // Bilddaten für die eigenständige HTML-Datei (kladde-res:// ist von file:// aus nicht per fetch lesbar)
+  ipcMain.handle('export:resource', wrap(async (resId) => {
+    const blob = await loadResourceCached(String(resId || ''));
+    return { type: blob.type, data: new Uint8Array(blob.data) };
+  }));
+  ipcMain.handle('export:save', wrap(async (req) => saveExportFiles(win, req || {})));
 
   ipcMain.handle('app:openExternal', wrap(async (url) => openExternal(url)));
   ipcMain.handle('app:info', wrap(async () => ({

@@ -4,6 +4,10 @@ import { mergeInkSources, findInkAttachment } from './ink-sync/commands.js';
 import { createPaperMenu } from './paper/menu.js';
 import { resolvePaper } from './paper/model.js';
 import { samePaper } from './paper/patterns.js';
+import { createSheetMenu } from './seiten/menu.js';
+import { resolveLayout } from './seiten/model.js';
+import { sameLayout } from './seiten/formats.js';
+import { createOutput } from './export/run.js';
 import { PageView, buildConflictCopyPayload } from './page-view.js';
 import { diffHtmlDocuments } from './patch.js';
 
@@ -53,9 +57,10 @@ const state = {
 };
 
 let draggedPage = null;
+let sheetMenu = null; // Menü „Seite ▾“ (Seitenmodus, Drucken, Exportieren), unten angelegt
 
 const view = new PageView($('#blatt'), {
-  onDirty: () => updateSaveState(),
+  onDirty: () => { updateSaveState(); sheetMenu?.refresh(); },
   onModeChange: (m) => showMode(m),
   onAttachmentOpen: (resId, name) => openAttachment(resId, name),
   onAttachmentSaveAs: (resId, name) => saveAttachmentAs(resId, name),
@@ -403,7 +408,10 @@ async function openPage(p, { keepScroll = false, quiet = false } = {}) {
       const attachmentFound = findInkAttachment(r.baseHtml || r.data?.html || '').found;
       const paper = resolvePaper({ remoteInk: remote, attachmentFound, localInk });
       if (!samePaper(paper, ink?.paper)) ink = { ...ink, paper };
-      if (remote || !samePaper(paper, localInk?.paper)) k.ink.save(p.id, ink).catch(() => {});
+      // Seitenmodus: gleiche Regeln wie das Papier
+      const layout = resolveLayout({ remoteInk: remote, attachmentFound, localInk });
+      if (!sameLayout(layout, ink?.layout)) ink = { ...ink, layout };
+      if (remote || !samePaper(paper, localInk?.paper) || !sameLayout(layout, localInk?.layout)) k.ink.save(p.id, ink).catch(() => {});
     }
     if (r.offline) state.offline = true;
     view.show(p, r.data, ink, {
@@ -420,6 +428,7 @@ async function openPage(p, { keepScroll = false, quiet = false } = {}) {
     renderPages();
     updateSaveState();
     paperMenu.refresh();
+    sheetMenu.refresh();
   } catch (e) { fehler(e, 'Seite laden'); }
 }
 
@@ -607,6 +616,8 @@ async function newPage() {
     // Standard-Papier für neue Seiten (wird mit dem nächsten Speichern als Anhang übertragen)
     const defPaper = paperMenu.defaultPaper();
     if (defPaper && state.page?.id === p.id) { view.setPaper(defPaper); paperMenu.refresh(); }
+    const defLayout = sheetMenu.defaultLayout();
+    if (defLayout && state.page?.id === p.id) { view.setLayout(defLayout); sheetMenu.refresh(); }
     view.titleInput.select();
   } catch (e) { fehler(e, 'Neue Seite'); }
 }
@@ -618,7 +629,7 @@ async function deletePage(p) {
     await k.onenote.deletePage(p.id);
     state.pages = state.pages.filter((x) => x.id !== p.id);
     state.queuedIds.delete(p.id);
-    if (state.page?.id === p.id) { state.page = null; view.clear(); updateSaveState(); paperMenu.refresh(); }
+    if (state.page?.id === p.id) { state.page = null; view.clear(); updateSaveState(); paperMenu.refresh(); sheetMenu.refresh(); }
     renderPages();
     status('Seite gelöscht');
   } catch (e) { fehler(e, 'Löschen'); }
@@ -985,6 +996,19 @@ const paperMenu = createPaperMenu({
   canEdit: () => !!state.page && !!view.page && !view.readOnly,
   storage: localStorage,
 });
+// Drucken & Exportieren
+const output = createOutput({ view, api: k, status, onError: (e, was) => fehler(e, was) });
+// Menü „Seite ▾“: Seitenmodus (Blätter im DIN-Format, je Seite im Vektor-Anhang) + Drucken/Exportieren
+sheetMenu = createSheetMenu({
+  button: $('#blatt-knopf'),
+  menu: $('#blatt-menue'),
+  view,
+  canEdit: () => !!state.page && !!view.page && !view.readOnly,
+  hasPage: () => !!state.page && !!view.page,
+  onOutput: (kind) => output.open(kind),
+  storage: localStorage,
+});
+
 $('#undo').addEventListener('click', () => view.undo());
 $('#redo').addEventListener('click', () => view.redo());
 $('#speichern').addEventListener('click', () => save());
@@ -1023,6 +1047,7 @@ document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   const inText = e.target.closest?.('input, select, textarea, [contenteditable="true"]');
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
+  else if (mod && !e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); if (state.page && view.page) output.open('print'); }
   else if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newPage(); }
   else if (mod && e.shiftKey && e.key.toLowerCase() === 'k' && view.mode === 'text') {
     e.preventDefault();

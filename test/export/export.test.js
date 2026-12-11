@@ -1,0 +1,180 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
+import { buildOutputHtml, inkSvg, strokePathData, strokeBox, escapeHtml } from '../../src/renderer/export/document.js';
+import { buildXoppXml, strokeToXopp, paperToXoppStyle, xoppColor } from '../../src/renderer/export/xopp.js';
+import { planOutput, PT_PER_PX } from '../../src/renderer/seiten/formats.js';
+import { strokeHalfWidth } from '../../src/renderer/ink/render.js';
+import { expandTarget, pdfMediaBoxes } from '../../src/main/export/logic.js';
+
+const stroke = (id, x, y, { kind = 'pen', n = 5, p = (i) => i / 4, color = '#1d2a44', width = 2.2 } = {}) => ({
+  id, kind, color, width,
+  points: Array.from({ length: n }, (_, i) => ({ x: x + i * 10, y: y + i * 2, p: p(i) })),
+});
+
+const snap = {
+  title: 'Test <Seite>',
+  extent: { width: 800, height: 2600 },
+  paper: { pattern: 'grid-5' },
+  blocks: [
+    { left: 48, top: 24, width: 600, height: 60, html: '<div class="kx-titel">Test</div>', kind: 'title' },
+    { left: 48, top: 120, width: 600, height: 100, html: '<div><p>Hallo</p></div>' },
+    { left: 48, top: 1200, width: 300, height: 100, html: '<div><img src="kladde-res://r/x"></div>', cls: 'kl-mediabox' },
+    { left: 0, top: 0, width: 800, height: 600, html: '<div><img src="data:image/png;base64,AA=="></div>', bg: true, cls: 'kl-bg' },
+  ],
+  strokes: [stroke('a', 100, 300), stroke('b', 100, 1150), stroke('h', 100, 2400, { kind: 'highlighter', color: '#ffd400' })],
+};
+
+const count = (s, re) => (s.match(re) || []).length;
+
+test('Ausgabe-HTML für Blätter: eine Section je Blatt in mm, @page A4, nur schneidende Inhalte', () => {
+  const plan = planOutput('sheets', { layout: { format: 'A4', sheets: 3 } });
+  const { html, sections } = buildOutputHtml(snap, plan, { media: 'print', pageNumbers: true });
+  assert.equal(sections.length, 0);
+  assert.equal(count(html, /<section class="kx-sec"/g), 3);
+  assert.match(html, /@page\{size:210mm 297mm;margin:0\}/);
+  assert.match(html, /width:210mm;height:297mm/);
+  assert.match(html, /translate\(0px,-1123px\)/);
+  assert.match(html, /<div class="kx-nr">2 \/ 3<\/div>/);
+  // Hallo nur auf Blatt 1, Bild-Block nur auf Blatt 2
+  const secs = html.split('<section').slice(1);
+  assert.ok(secs[0].includes('Hallo') && !secs[1].includes('Hallo'));
+  assert.ok(secs[1].includes('kladde-res://r/x') && !secs[0].includes('kladde-res://r/x'));
+  // Hintergrund-Block vor normalen Blöcken (liegt hinten)
+  assert.ok(secs[0].indexOf('kl-bg') < secs[0].indexOf('Hallo'));
+  // Tinte: Strich b kreuzt nicht, liegt auf Blatt 2; Papier je Blatt
+  assert.equal(count(secs[0], /<path /g), 1);
+  assert.equal(count(secs[1], /<path /g), 1);
+  assert.match(secs[2], /fill-opacity="0.35"/, 'Textmarker halbtransparent');
+  assert.equal(count(html, /class="kx-paper"/g), 3);
+  assert.match(html, /<title>Test &lt;Seite&gt;<\/title>/);
+  assert.match(html, /Content-Security-Policy/);
+  assert.ok(!/<script/i.test(html));
+});
+
+test('Ausgabe-HTML ohne Papier, ohne Tinte, transparent (Xournal++-Inhaltsbilder)', () => {
+  const plan = planOutput('single', { extent: snap.extent });
+  const { html, sections } = buildOutputHtml(snap, plan, { media: 'screen', paper: false, ink: false, background: 'transparent' });
+  assert.deepEqual(sections, [{ y: 0, width: 800, height: 2600 }]);
+  assert.ok(!html.includes('kx-paper"'));
+  assert.ok(!html.includes('<path'));
+  assert.match(html, /background:transparent/);
+  assert.match(html, /overflow:hidden/);
+});
+
+test('Screen-Abschnitte liegen untereinander (für PNG-Kacheln)', () => {
+  const plan = planOutput('tiles', { extent: { width: 700, height: 3000 }, format: 'A4', fitWidth: true });
+  const { sections } = buildOutputHtml(snap, plan, { media: 'screen' });
+  assert.equal(sections.length, 3);
+  assert.deepEqual(sections.map((s) => s.y), [0, 1123, 2246]);
+  assert.ok(sections.every((s) => s.width === 794 && s.height === 1123));
+});
+
+test('HTML-Export mit Bildschirmvorschau', () => {
+  const plan = planOutput('sheets', { layout: { format: 'A5', orientation: 'landscape', sheets: 1 } });
+  const { html } = buildOutputHtml(snap, plan, { media: 'print', screenPreview: true, csp: "default-src 'none'; img-src data:" });
+  assert.match(html, /@page\{size:210mm 148mm;margin:0\}/);
+  assert.match(html, /@media screen\{/);
+  assert.match(html, /img-src data:/);
+});
+
+test('Tinte als SVG-Umriss: geschlossene Pfade, Textmarker zuerst', () => {
+  const d = strokePathData(stroke('a', 0, 0));
+  assert.match(d, /^M[\d.-]+ [\d.-]+(L[\d.-]+ [\d.-]+)+Z$/);
+  const svg = inkSvg([stroke('p', 0, 0), stroke('h', 0, 0, { kind: 'highlighter', color: '#ffd400' })], { width: 100, height: 100 });
+  assert.ok(svg.indexOf('fill="#ffd400" fill-opacity') < svg.indexOf('fill="#1d2a44"'));
+  assert.equal(inkSvg([], {}), '');
+  const b = strokeBox(stroke('a', 10, 10));
+  assert.ok(b.left < 10 && b.top < 10 && b.width > 40);
+  assert.equal(escapeHtml('<a href="x">'), '&lt;a href=&quot;x&quot;&gt;');
+});
+
+test('Xournal++: Papier → Hintergrundstil', () => {
+  assert.equal(paperToXoppStyle(null), 'plain');
+  assert.equal(paperToXoppStyle({ pattern: 'lines-college' }), 'ruled');
+  assert.equal(paperToXoppStyle({ pattern: 'lines-wide', margin: true }), 'lined');
+  assert.equal(paperToXoppStyle({ pattern: 'grid-small' }), 'graph');
+  assert.equal(paperToXoppStyle({ pattern: 'grid-large' }), 'graph');
+  assert.equal(paperToXoppStyle({ pattern: 'dots' }), 'dotted');
+  assert.equal(paperToXoppStyle({ pattern: 'staff' }), 'staves');
+  assert.equal(paperToXoppStyle({ pattern: 'iso' }), 'isograph');
+});
+
+test('Xournal++: Farben mit Deckkraft', () => {
+  assert.equal(xoppColor('#1D2A44'), '#1d2a44ff');
+  assert.equal(xoppColor('#ffd400', 0.35), '#ffd40059');
+  assert.equal(xoppColor('#abc'), '#aabbccff');
+  assert.equal(xoppColor('rot'), '#000000ff');
+});
+
+test('Xournal++: Strichbreite je Punkt aus dem Druck, Koordinaten in pt', () => {
+  const s = stroke('a', 100, 200, { n: 4, p: (i) => [0.1, 0.5, 0.9, 0.3][i] });
+  const xml = strokeToXopp(s, { dx: 0, dy: 0, scale: 1, ptPerPx: PT_PER_PX });
+  const m = /<stroke tool="pen" color="#1d2a44ff" width="([^"]+)" capStyle="round">([^<]+)<\/stroke>/.exec(xml);
+  assert.ok(m, xml);
+  const widths = m[1].split(' ').map(Number);
+  const coords = m[2].split(' ').map(Number);
+  assert.equal(coords.length, 8);
+  assert.equal(widths.length, 4, 'Nennbreite + (Punkte − 1) Breiten');
+  assert.equal(widths[0], 1.65);
+  assert.equal(widths[1], Math.round(2 * strokeHalfWidth(s, 0.1) * 0.75 * 100) / 100);
+  assert.ok(widths[3] > widths[2] && widths[2] > widths[1], 'mehr Druck → breiter');
+  assert.deepEqual(coords.slice(0, 4), [75, 150, 82.5, 151.5]);
+  // Verschiebung je Blatt
+  const shifted = strokeToXopp(s, { dx: 0, dy: 200 });
+  assert.match(shifted, />75 0 82.5 1.5 /);
+  // Textmarker: konstante Breite, Farbe mit Alpha
+  const h = strokeToXopp(stroke('h', 0, 0, { kind: 'highlighter', width: 11 }));
+  assert.match(h, /tool="highlighter" color="#1d2a4459" width="8.25"/);
+  // Einzelpunkt wird zu zwei Punkten
+  assert.match(strokeToXopp({ id: 'p', kind: 'pen', width: 2, points: [{ x: 1, y: 1, p: 0.5 }] }), />0.75 0.75 0.76 0.75</);
+  assert.equal(strokeToXopp({ points: [] }), '');
+});
+
+test('Xournal++: Dokument mit PDF-Hintergrund (attach, Seiten 1..n) lässt sich gzip-komprimiert zurücklesen', () => {
+  const pages = [0, 1, 2].map((i) => ({
+    width: 594.96, height: 841.92,
+    background: { type: 'pdf', domain: 'attach', filename: 'bg.pdf', pageno: i + 1 },
+    strokes: i === 1 ? [stroke('x', 10, 1130)] : [],
+    transform: { dx: 0, dy: i * 1123, scale: 1, ptPerPx: 0.75 },
+  }));
+  const xml = buildXoppXml({ title: 'A & B', pages });
+  assert.match(xml, /^<\?xml version="1.0" standalone="no"\?>\n<xournal creator="Kladde" fileversion="4">/);
+  assert.match(xml, /<title>A &amp; B<\/title>/);
+  const bgs = [...xml.matchAll(/<background ([^>]*)\/>/g)].map((m) => m[1]);
+  assert.equal(bgs.length, 3);
+  assert.equal(bgs[0], 'type="pdf" domain="attach" filename="bg.pdf" pageno="1"');
+  assert.equal(bgs[1], 'type="pdf" pageno="2"');
+  assert.equal(bgs[2], 'type="pdf" pageno="3"');
+  assert.equal((xml.match(/<page width="594.96" height="841.92">/g) || []).length, 3);
+  assert.match(xml, /<stroke [^>]*>7.5 5.25 /, 'Strich relativ zu Blatt 2');
+  // Wie die .xopp-Datei: gzip → zurück
+  const back = zlib.gunzipSync(zlib.gzipSync(Buffer.from(xml))).toString('utf8');
+  assert.equal(back, xml);
+  assert.equal((back.match(/<layer>/g) || []).length, 3);
+  assert.equal((back.match(/<\/xournal>$/g) || []).length, 1);
+});
+
+test('Xournal++: eigenständige Datei mit Bildern und liniertem Hintergrund', () => {
+  const xml = buildXoppXml({ pages: [{
+    width: 595.5, height: 842.25,
+    background: { type: 'solid', color: '#ffffffff', style: 'lined' },
+    images: [{ left: 36, top: 18, right: 486, bottom: 61, base64: 'iVBORw0KGgo=' }],
+    strokes: [stroke('h', 0, 0, { kind: 'highlighter' }), stroke('p', 0, 0)],
+  }] });
+  assert.match(xml, /<background type="solid" color="#ffffffff" style="lined"\/>/);
+  assert.match(xml, /<image left="36" top="18" right="486" bottom="61">iVBORw0KGgo=<\/image>/);
+  assert.ok(xml.indexOf('tool="highlighter"') < xml.indexOf('tool="pen"'), 'Textmarker unter Stift');
+});
+
+test('Begleitdateien bleiben im gewählten Ordner', () => {
+  assert.equal(expandTarget('/tmp/a/seite.xopp', '{path}.bg.pdf'), '/tmp/a/seite.xopp.bg.pdf');
+  assert.equal(expandTarget('/tmp/a/seite.png', '{base}-02{ext}'), '/tmp/a/seite-02.png');
+  assert.equal(expandTarget('/tmp/a/seite.pdf', '{path}'), '/tmp/a/seite.pdf');
+  assert.throws(() => expandTarget('/tmp/a/seite.pdf', '{base}/../../x'));
+});
+
+test('MediaBox-Leser für Chromium-PDFs', () => {
+  const pdf = Buffer.from('1 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 594.96 841.92]>> endobj 3 0 obj <</Type /Pages /Kids [1 0 R] /MediaBox [0 0 1 1]>> 4 0 obj <</Type /Page /MediaBox [0 0 841.92 594.96]>>', 'latin1');
+  assert.deepEqual(pdfMediaBoxes(pdf), [{ width: 594.96, height: 841.92 }, { width: 841.92, height: 594.96 }]);
+});

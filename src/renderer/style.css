@@ -605,3 +605,66 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 .kl-htmlbox [data-kl-hidden] { display: none !important; }
 /* … und Rahmen anderer („Zeichnen“-)Einbettungen fangen dann nichts ab, damit die Seite den Wechsel bemerkt */
 .kl-page.kl-pen-mode.kl-html-durch .kl-html-embed:not(.kl-html-bedienen) .kl-html-frame { pointer-events: none; }
+
+/* Seitenmodus: Blätter im DIN-Format (lückenlos in Seitenkoordinaten, Trennung nur optisch) */
+.kl-page.kl-seitenmodus { background: #d9d5cb; }
+.kl-page.kl-seitenmodus > .kl-paper { display: none; }
+.kl-blaetter { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+.kl-blatt {
+  position: absolute; left: 0; background: #fff; overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0,0,0,.18), 0 6px 18px rgba(0,0,0,.10);
+}
+.kl-blatt svg { display: block; width: 100%; height: 100%; }
+.kl-blatt-ui { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 30; pointer-events: none; font-family: var(--schrift-ui); }
+.kl-blatt-schnitt {
+  position: absolute; left: 0; height: 0; border-top: 1px dashed rgba(60, 60, 60, .45);
+  box-shadow: 0 -3px 4px -3px rgba(0,0,0,.18);
+}
+.kl-blatt-nr { position: absolute; font-size: 12px; color: #4d4a42; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kl-blatt-format { position: absolute; font-size: 11px; color: #6b6658; white-space: nowrap; }
+.kl-blatt-hinweis { position: absolute; font-size: 11px; color: #9a4a00; white-space: nowrap; pointer-events: auto; cursor: help; }
+.kl-blatt-warnung { position: absolute; pointer-events: none; }
+.kl-blatt-warnung.kreuzt { width: 5px; background: repeating-linear-gradient(180deg, #e08a00 0 6px, transparent 6px 10px); border-radius: 2px; }
+.kl-blatt-warnung.aussen { background: rgba(224, 138, 0, .14); border-left: 2px solid #e08a00; }
+.kl-blatt-aktionen { position: absolute; left: 0; display: flex; justify-content: center; gap: 8px; pointer-events: auto; }
+.kl-blatt-aktionen button { background: var(--blatt); border: 1px solid #b9b2a2; font-size: 13px; min-height: 30px; }
+.kl-blatt-aktionen button:hover:not(:disabled) { background: #fff; }
+
+/* Menü „Seite ▾“ (Seitenmodus, Drucken, Exportieren) */
+.blatt-box { position: relative; }
+#blatt-knopf { padding-inline: 6px; white-space: nowrap; }
+#blatt-knopf.ein { box-shadow: inset 0 0 0 1.5px var(--akzent); }
+/* Platz für „Seite ▾“ in der oberen Zeile: die Suche startet schmaler (wächst weiter bis 300 px),
+   damit Zeile 1 nicht früher umbricht als ohne den Knopf */
+.leiste > .suche-box { flex-basis: 120px; }
+.blatt-menue {
+  position: absolute; top: calc(100% + 4px); left: 0; width: 350px;
+  display: flex; flex-direction: column; gap: 6px; padding: 8px;
+  background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); z-index: 50; font-size: 13px;
+}
+.blatt-menue.versteckt { display: none; }
+.blatt-menue .zeile { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.blatt-menue .zeile > span:first-child { min-width: 72px; color: var(--grau); font-size: 12px; }
+.blatt-menue .formate button, .blatt-menue .richtung button { min-height: 0; padding: 3px 7px; border: 1px solid var(--linie); font-size: 12px; }
+.blatt-menue .formate button.aktiv, .blatt-menue .richtung button.aktiv { background: var(--tinte); color: var(--blatt); border-color: var(--tinte); }
+.blatt-menue .anzahl { min-width: 2.2em; text-align: center; font-variant-numeric: tabular-nums; }
+.blatt-menue .zeile button.klein { min-height: 0; padding: 2px 8px; border: 1px solid var(--linie); }
+.blatt-menue label.haken { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.blatt-menue .breit { text-align: left; font-size: 12.5px; padding: 5px 8px; min-height: 0; border: 1px solid var(--linie); border-radius: 6px; }
+.blatt-menue button.ausgabe { text-align: left; min-height: 0; padding: 5px 8px; border-radius: 5px; display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.blatt-menue button.ausgabe kbd { font: 11px var(--schrift-ui); color: var(--grau); }
+#ausgabe-dialog { min-width: 420px; max-width: 520px; }
+#ausgabe-dialog fieldset { border: 1px solid var(--linie); border-radius: 8px; margin: 0 0 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+#ausgabe-dialog legend { font-size: 12px; color: var(--grau); padding: 0 4px; }
+#ausgabe-dialog label { display: flex; align-items: center; gap: 6px; }
+#ausgabe-dialog .unter { padding-left: 24px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#ausgabe-dialog .hinweis { font-size: 12px; color: var(--grau); margin: 4px 0 8px; }
+#ausgabe-dialog [hidden] { display: none !important; }
+/* Seitenmodus: etwas grauer Rand links/oben wie in Xournal++ (die Seite als Ganzes rückt ein, Koordinaten bleiben relativ zur Seite) */
+.blatt:has(> .kl-page.kl-seitenmodus) { background: #d9d5cb; }
+.kl-page.kl-seitenmodus { margin: 24px 0 0 32px; }
+#ausgabe-dialog label { margin: 0; }
+#ausgabe-dialog label input[type=radio], #ausgabe-dialog label input[type=checkbox] { display: inline-block; width: auto; margin: 0; padding: 0; flex: none; }
+#ausgabe-dialog label select, #ausgabe-dialog .unter select { display: inline-block; width: auto; margin: 0; padding: 3px 6px; border: 1px solid var(--linie); border-radius: 6px; background: #fff; }
+#ausgabe-dialog h2 { margin-bottom: 12px; }
