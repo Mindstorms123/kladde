@@ -6,11 +6,12 @@ Reines ES-Modul-Paket für Freihand-Stifteingabe, InkML-Import und PNG-Gruppenex
 
 ### `ink-layer.js`
 - `export class InkLayer`
-  - `constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {} } = {})`
+  - `constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {}, recognizeShapes = false } = {})`
     Legt ein Größen-Element (`>= 2000×3000` CSS-px, wächst beim Zeichnen nach unten/rechts mit) sowie zwei `<canvas>`-Ebenen (Hauptebene + inkrementelle Vorschau-Ebene) absolut in `host` an.
   - `setEnabled(on)` — bei `false` werden Pointer-Events durchgereicht (`pointer-events: none`) und eine aktive Auswahl aufgehoben; Striche bleiben sichtbar.
-  - `setTool(tool)` / `getTool()` — `{ kind: 'pen' | 'highlighter' | 'eraser' | 'lasso', color: '#rrggbb', width: number }`.
-  - `setStrokes(strokes)` / `getStrokes()` — lädt bzw. kopiert alle Striche (inkl. `source` und unverändertem `groupId`).
+  - `setTool(tool)` / `getTool()` — `{ kind: 'pen' | 'highlighter' | 'eraser' | 'lasso' | 'shape', shape?: string, color: '#rrggbb', width: number }`.
+  - `setShapeRecognition(on)` / `getShapeRecognition()` — aktiviert bzw. deaktiviert automatische Freihand-Formerkennung beim Absetzen (zusätzlich gilt immer Halten-zum-Formen nach ~0,6 s Stillhalten).
+  - `setStrokes(strokes)` / `getStrokes()` — lädt bzw. kopiert alle Striche (inkl. `source`, optionalem `shape` und unverändertem `groupId`).
   - `hasSelection()`, `getSelection()`, `clearSelection()`, `deleteSelection()`, `recolorSelection(color)` — Auswahlverwaltung für das Lasso-Werkzeug (inkl. `onSelectionChange(ids)`-Callback).
   - `undo()`, `redo()`, `canUndo()`, `canRedo()` — Rückgängig/Wiederholen pro Strich, Radier-Wischbewegung bzw. Auswahlaktion (Verschieben, Skalieren, Löschen, Einfügen/Duplizieren, Umfärben).
   - `isDirty()`, `markSaved()` — Änderungsstatus seit `setStrokes`/`markSaved`.
@@ -35,6 +36,11 @@ Reines ES-Modul-Paket für Freihand-Stifteingabe, InkML-Import und PNG-Gruppenex
 
 ### `groups.js` (ohne DOM-Zugriff auf Modulebene, direkt in Node importierbar)
 - `planInkSave(localGroups, strokes, generateId)` — Entscheidungslogik zum Speichern von Gruppen (bei Herauswandern nach links/oben altes Bild löschen und neu gruppieren, sonst per `replace` aktualisieren).
+
+### `shapes.js` (ohne DOM-Zugriff auf Modulebene, direkt in Node importierbar)
+- `recognizeShape(rawPoints)` — erkennt aus Freihandpunkten Linie, Pfeil, Kreis/Ellipse, Dreieck, Rechteck/Quadrat (auch gedreht), Raute und konvexe Vielecke (5–8 Ecken) mit leichtem Einrasten; schließt kurze Striche (< 24 px) und Handschrift/Ziffern konservativ aus.
+- `recognizeTwoStrokeArrow(lineStroke, tipRawPoints)` — optionales Zusammenfassen von Linie + direkt folgender V-Spitze zu einem Pfeil.
+- `buildShapeStrokes(shapeType, startPt, currPt, { color, width, shift })` / `SHAPE_DEFINITIONS` — erzeugt dicht abgetastete Normalstriche (konstanter Druck) für das Formen-Menü (`line`, `arrow`, `double-arrow`, `rectangle`, `ellipse`, `triangle`, `right-triangle`, `diamond`, `pentagon`, `hexagon`, `axes`, `grid`), inkl. 1:1-/15°-Umschalt-Einrasten.
 
 ### Demo
 - Starten mit `npx electron src/renderer/ink/demo-main.cjs` (lädt `demo.html` + `demo.js`).

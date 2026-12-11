@@ -85,6 +85,25 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .farbe.aktiv { background: var(--papier-2); border-color: var(--tinte); color: inherit; }
 select { border: 1px solid var(--linie); border-radius: 6px; background: var(--blatt); padding: 4px 6px; min-height: 32px; }
 
+/* Formen-Menü & Schalter */
+.formen-box { position: relative; }
+.formen-menue {
+  position: absolute; top: calc(100% + 4px); left: 0; width: 276px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 6px;
+  background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); z-index: 50;
+}
+.formen-menue.versteckt { display: none; }
+.formen-menue button {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  padding: 6px 4px; min-height: 54px; border-radius: 6px; font-size: 11px; line-height: 1.15;
+}
+.formen-menue button svg {
+  width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+#formen-erkennen.aktiv { background: var(--akzent); color: #fff; }
+
 /* Spalten */
 .spalten { display: grid; grid-template-columns: 250px 260px 1fr; min-height: 0; }
 body.leiste-zu .spalten { grid-template-columns: 0 0 1fr; }
