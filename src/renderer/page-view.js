@@ -11,6 +11,7 @@ import {
 } from './patch.js';
 import { MediaController } from './media/controller.js';
 import { collectReferencedParts } from './media/logic.js';
+import { CodeController } from './code/controller.js';
 
 const RES_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
 const SAFE_HREF = /^(https?:|mailto:|onenote:)/i;
@@ -113,7 +114,7 @@ function cleanExportNode(el) {
   const c = exportDoc.importNode(el, true);
   const walk = (n) => {
     if (n.nodeType !== 1) return;
-    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox', 'kl-inkdata']) n.classList.remove(cls);
+    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox', 'kl-inkdata', 'kl-code-active']) n.classList.remove(cls);
     if (!n.getAttribute('class')) n.removeAttribute('class');
     n.removeAttribute('contenteditable');
     n.removeAttribute('data-kl-hidden');
@@ -163,10 +164,12 @@ export class PageView {
     this._dirtyText = false;
     this._hasOfflineInk = false;
     this.media = new MediaController(this, { onStatus, onConfirm });
+    this.code = new CodeController(this, { onStatus });
     document.execCommand('defaultParagraphSeparator', false, 'p');
   }
 
   clear() {
+    this.code?.clear();
     this.media?.clear();
     this.baseInk?.destroy();
     this.editInk?.destroy();
@@ -274,6 +277,7 @@ export class PageView {
     }
     this.newMediaBoxes = [];
     this.media.attach(page, contentEl);
+    this.code.attach(page, contentEl);
 
     contentEl.addEventListener('beforeinput', (e) => { if (this.saving) e.preventDefault(); });
     contentEl.addEventListener('input', () => this._markDirty());
@@ -370,8 +374,16 @@ export class PageView {
   deleteSelection() { return this.editInk?.deleteSelection() ?? false; }
   recolorSelection(color) { return this.editInk?.recolorSelection(color) ?? false; }
 
-  undo() { if (this.mode === 'pen') this.editInk?.undo(); else document.execCommand('undo'); }
-  redo() { if (this.mode === 'pen') this.editInk?.redo(); else document.execCommand('redo'); }
+  undo() {
+    if (this.mode === 'pen') { this.editInk?.undo(); return; }
+    if (this.code?.undo()) return;
+    document.execCommand('undo');
+  }
+  redo() {
+    if (this.mode === 'pen') { this.editInk?.redo(); return; }
+    if (this.code?.redo()) return;
+    document.execCommand('redo');
+  }
 
   // Stift nähert sich im Textmodus → automatisch in den Stiftmodus
   _onPenHover(e) {
@@ -455,7 +467,7 @@ export class PageView {
     sel.addRange(range);
     div.focus();
     div.addEventListener('blur', () => {
-      if (!div.textContent.trim() && !div.querySelector('img, object')) {
+      if (!div.textContent.trim() && !div.querySelector('img, object, table')) {
         div.remove();
         this.newOutlines = this.newOutlines.filter((o) => o.el !== div);
       }
@@ -464,7 +476,11 @@ export class PageView {
 
   /** Formatierung über die Werkzeugleiste */
   format(cmd, value) {
-    if (this.readOnly) return;
+    if (this.readOnly || !this.page || this.saving) return;
+    if (cmd === 'code') {
+      this.code?.insertCodeBlock();
+      return;
+    }
     if (cmd === 'todo') {
       const sel = getSelection();
       const block = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement)?.closest('p, li, h1, h2, h3, h4, h5, h6');
@@ -490,7 +506,7 @@ export class PageView {
     for (const el of [...this.contentEl.children]) {
       if (el.nodeType !== 1 || el.hasAttribute('data-kladde-ui')) continue;
       if (el.classList.contains('kl-new')) {
-        if (!el.textContent.trim() && !el.querySelector('img')) continue;
+        if (!el.textContent.trim() && !el.querySelector('img, object, table')) continue;
         const o = this.newOutlines.find((x) => x.el === el);
         const clone = cleanExportNode(el);
         if (o) {
@@ -518,7 +534,7 @@ export class PageView {
     for (const o of this.newOutlines) {
       if (!o.el.isConnected) continue;
       const html = blocksOfContainer(o.el).map((b) => b.html).join('');
-      if (!o.el.textContent.trim() && !o.el.querySelector('img, object')) continue;
+      if (!o.el.textContent.trim() && !o.el.querySelector('img, object, table')) continue;
       textCommands.push(newOutlineCommand({ dataId: o.dataId, left: o.left, top: o.top, width: o.el.offsetWidth || 600, html }));
     }
     for (const box of this.newMediaBoxes) {
@@ -650,6 +666,8 @@ export class PageView {
 
   /** Cursorposition merken (Container, Block, Zeichen), um sie nach dem Neuladen wiederherzustellen. */
   caretState() {
+    const codeCaret = this.code?.captureCaretState();
+    if (codeCaret) return codeCaret;
     const sel = getSelection();
     if (!sel.rangeCount || !this.contentEl?.contains(sel.anchorNode)) return null;
     const outlines = [...this.contentEl.querySelectorAll(':scope > .kl-outline')];
@@ -667,6 +685,10 @@ export class PageView {
 
   restoreCaret(state) {
     if (!state || this.readOnly) return;
+    if (state.type === 'code') {
+      this.code?.restoreCaretState(state);
+      return;
+    }
     const outline = [...this.contentEl.querySelectorAll(':scope > .kl-outline')][state.ci];
     if (!outline) return;
     const block = outline.children[state.bi] || outline;

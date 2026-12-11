@@ -12,7 +12,7 @@
 //  - kein delete → replace mit leerem Inhalt
 //  Reihenfolge: erst insert (Anker existieren noch), dann replace, zuletzt Löschungen.
 
-const norm = (h) => String(h).replace(/\s+/g, ' ').trim();
+const norm = (h) => String(h).replace(/[ \t\r\n]+/g, ' ').trim();
 
 /**
  * @param {string} containerTarget  Ziel für append, falls keine Anker vorhanden ("body", generierte id oder "#data-id")
@@ -134,6 +134,8 @@ export function serializeBlock(el) {
       n.removeAttribute('data-kl-part');
     }
     for (const k of [...n.querySelectorAll('[data-kladde-ui]')]) k.remove();
+    n.classList?.remove('kl-code-active');
+    if (n.getAttribute && !n.getAttribute('class')) n.removeAttribute('class');
     const attrs = [...n.attributes].map((a) => [a.name, a.value]).sort((a, b) => a[0].localeCompare(b[0]));
     for (const [name] of attrs) n.removeAttribute(name);
     for (const [name, value] of attrs) n.setAttribute(name, value);
@@ -201,7 +203,7 @@ export function diffHtmlDocuments(baseHtml, currentHtml, parseHtml = (h) => new 
   }
 
   for (const el of newOutlines) {
-    if (!el.textContent.trim() && !el.querySelector('img')) continue;
+    if (!el.textContent.trim() && !el.querySelector('img, object, table')) continue;
     const style = el.getAttribute('style') || '';
     const dataId = el.getAttribute('data-id');
     const html = blocksOfContainer(el).map((b) => b.html).join('');
