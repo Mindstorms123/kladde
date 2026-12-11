@@ -1,5 +1,5 @@
 // Anmeldung bei Microsoft (MSAL, Autorisierungscode + PKCE über localhost-Rückleitung)
-import { app, shell, safeStorage } from 'electron';
+import { app, shell, safeStorage, BrowserWindow } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PublicClientApplication, InteractionRequiredAuthError } from '@azure/msal-node';
@@ -78,17 +78,55 @@ const SEITE = (titel, text) => `<!DOCTYPE html><html lang="de"><head><meta chars
 main{max-width:28rem;text-align:center}h1{font-weight:600}</style></head>
 <body><main><h1>${titel}</h1><p>${text}</p></main></body></html>`;
 
-export async function login() {
+/**
+ * Anmeldung in einem eigenen Kladde-Fenster mit frischer, nicht gespeicherter Sitzung –
+ * unabhängig von den Cookies des System-Browsers (dort stören z. B. parallel angemeldete Hochschulkonten).
+ * Die Rückleitung landet trotzdem beim localhost-Server von MSAL (Autorisierungscode + PKCE).
+ */
+export async function login(parent, { systemBrowser = false } = {}) {
   const c = client();
   if (!c) throw new Error('Keine Client-ID eingetragen (Einstellungen).');
-  const res = await c.acquireTokenInteractive({
-    scopes: SCOPES,
-    prompt: 'select_account',
-    openBrowser: async (url) => { await shell.openExternal(url); },
-    successTemplate: SEITE('Angemeldet', 'Du kannst dieses Fenster schließen und zu Kladde zurückkehren.'),
-    errorTemplate: SEITE('Anmeldung fehlgeschlagen', 'Bitte in Kladde erneut versuchen.'),
-  });
-  return { name: res.account?.name || '', username: res.account?.username || '' };
+  let loginWin = null;
+  let rejectClosed;
+  const closed = new Promise((_, rej) => { rejectClosed = rej; });
+  const openBrowser = async (url) => {
+    if (systemBrowser) { await shell.openExternal(url); return; }
+    loginWin = new BrowserWindow({
+      parent: parent || undefined,
+      modal: !!parent,
+      width: 520,
+      height: 720,
+      title: 'Bei Microsoft anmelden',
+      autoHideMenuBar: true,
+      webPreferences: {
+        partition: `kladde-anmeldung-${Date.now()}`, // ohne „persist:“ → nur im Speicher, jedes Mal frisch
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+      },
+    });
+    loginWin.webContents.setWindowOpenHandler(({ url: u }) => { shell.openExternal(u); return { action: 'deny' }; });
+    loginWin.on('closed', () => {
+      loginWin = null;
+      rejectClosed(Object.assign(new Error('Anmeldung abgebrochen'), { code: 'LOGIN_CANCELLED' }));
+    });
+    loginWin.loadURL(url);
+  };
+  try {
+    const res = await Promise.race([
+      c.acquireTokenInteractive({
+        scopes: SCOPES,
+        prompt: 'select_account',
+        openBrowser,
+        successTemplate: SEITE('Angemeldet', 'Du kannst dieses Fenster schließen und zu Kladde zurückkehren.'),
+        errorTemplate: SEITE('Anmeldung fehlgeschlagen', 'Bitte in Kladde erneut versuchen.'),
+      }),
+      closed,
+    ]);
+    return { name: res.account?.name || '', username: res.account?.username || '' };
+  } finally {
+    if (loginWin && !loginWin.isDestroyed()) loginWin.destroy();
+  }
 }
 
 export async function logout() {

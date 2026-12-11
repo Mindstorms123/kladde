@@ -133,7 +133,7 @@ function registerIpc() {
 
   ipcMain.handle('auth:status', wrap(() => (demo.enabled ? demo.status() : auth.status())));
   ipcMain.handle('auth:login', wrap(async () => {
-    const acc = await auth.login();
+    const acc = await auth.login(win);
     win?.focus();
     return acc;
   }));
