@@ -1,4 +1,5 @@
-import { drawStrokes, hitTest, strokeOutline, strokesBounds } from './render.js';
+import { drawStrokes, maxStrokeHalfWidth, strokeOutline, strokesBounds } from './render.js';
+import { eraseStrokeByCapsule, hitTestCapsule } from './erase.js';
 import {
   OPPOSITE_CORNER,
   computeProportionalScale,
@@ -53,17 +54,19 @@ function cloneStroke(stroke) {
   return copy;
 }
 
-function buildCursorCss(tool, overrideKind = null) {
+function buildCursorCss(tool, overrideKind = null, eraserRadiusPx = ERASER_RADIUS_PX, eraserMode = 'stroke') {
   const kind = overrideKind || tool.kind;
   if (kind === 'shape') return 'crosshair';
-  const size = 32;
+  const size = kind === 'eraser' ? Math.max(32, Math.ceil(eraserRadiusPx * 2 + 12)) : 32;
   const half = size / 2;
 
   let svg;
   if (kind === 'eraser') {
+    const r = clamp(eraserRadiusPx, 2, half - 4);
+    const dash = eraserMode === 'area' ? '' : ' stroke-dasharray="3 3"';
     svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">` +
-      `<circle cx="${half}" cy="${half}" r="8" fill="none" stroke="#ffffff" stroke-width="3"/>` +
-      `<circle cx="${half}" cy="${half}" r="8" fill="none" stroke="#222222" stroke-width="1.5"/>` +
+      `<circle cx="${half}" cy="${half}" r="${r}" fill="none" stroke="#ffffff" stroke-width="2.6"${dash}/>` +
+      `<circle cx="${half}" cy="${half}" r="${r}" fill="none" stroke="#222222" stroke-width="1.3"${dash}/>` +
       `</svg>`;
   } else if (kind === 'lasso') {
     svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">` +
@@ -197,6 +200,8 @@ export class InkLayer {
     // State
     this._enabled = true;
     this._tool = { kind: 'pen', color: '#000000', width: 2.5 };
+    this._eraserMode = 'stroke';
+    this._eraserSize = 14;
     this._recognizeShapes = Boolean(recognizeShapes);
     this._strokes = [];
     this._strokeBoundsCache = new WeakMap();
@@ -220,7 +225,9 @@ export class InkLayer {
     this._holdShapeState = null;
     this._lastCommittedStrokeTime = -Infinity;
     this._prevPreviewBounds = null;
-    this._erasedInGesture = [];
+    this._prevEraserCursorRect = null;
+    this._eraserCursorPos = null;
+    this._eraseSession = null;
     this._lastErasePos = null;
     this._selectedIds = new Set();
     this._lassoPoints = [];
@@ -334,17 +341,49 @@ export class InkLayer {
         : this._tool.kind;
     const color = typeof tool.color === 'string' && tool.color ? tool.color : this._tool.color;
     const width = Number.isFinite(tool.width) && tool.width > 0 ? tool.width : this._tool.width;
+    if (tool.eraserMode === 'stroke' || tool.eraserMode === 'area') {
+      this._eraserMode = tool.eraserMode;
+    }
+    if (Number.isFinite(tool.eraserSize) && tool.eraserSize > 0) {
+      this._eraserSize = clamp(tool.eraserSize, 2, 128);
+    }
     if (kind === 'shape') {
       const shape = typeof tool.shape === 'string' && tool.shape ? tool.shape : this._tool.shape || 'rectangle';
       this._tool = { kind, shape, color, width };
     } else {
       this._tool = { kind, color, width };
     }
+    if (kind !== 'eraser' && !this._hoverEraserActive && this._eraserCursorPos) {
+      this._eraserCursorPos = null;
+      this._renderPreviewOverlay();
+    } else if (this._isEraserCursorVisible()) {
+      this._renderEraserPreview();
+    }
     this._updateCursor();
   }
 
   getTool() {
+    if (this._tool.kind === 'eraser') {
+      return { ...this._tool, eraserMode: this._eraserMode, eraserSize: this._eraserSize };
+    }
     return { ...this._tool };
+  }
+
+  setEraserConfig({ mode, size } = {}) {
+    if (mode === 'stroke' || mode === 'area') {
+      this._eraserMode = mode;
+    }
+    if (Number.isFinite(size) && size > 0) {
+      this._eraserSize = clamp(size, 2, 128);
+    }
+    if (this._isEraserCursorVisible()) {
+      this._renderEraserPreview();
+    }
+    this._updateCursor();
+  }
+
+  getEraserConfig() {
+    return { mode: this._eraserMode, size: this._eraserSize };
   }
 
   setShapeRecognition(on) {
@@ -625,11 +664,30 @@ export class InkLayer {
     }
   }
 
+  _isEraserCursorVisible() {
+    return (
+      this._enabled &&
+      this._eraserCursorPos !== null &&
+      (this._activeMode === 'erase' ||
+        this._hoverEraserActive ||
+        (!this._activeMode && this._tool.kind === 'eraser'))
+    );
+  }
+
   _updateCursor(hoverPoint = null) {
     if (!this._previewCanvas) return;
     let nextCursor;
-    if (this._hoverEraserActive) {
-      nextCursor = buildCursorCss(this._tool, 'eraser');
+    const isEraserActive =
+      this._activeMode === 'erase' ||
+      this._hoverEraserActive ||
+      (!this._activeMode && this._tool.kind === 'eraser');
+    if (isEraserActive) {
+      if (this._eraserCursorPos) {
+        nextCursor = 'none';
+      } else {
+        const radiusScreenPx = this._eraserMode === 'area' ? this._eraserSize / 2 : ERASER_RADIUS_PX;
+        nextCursor = buildCursorCss(this._tool, 'eraser', radiusScreenPx, this._eraserMode);
+      }
     } else if (this._hoverLassoActive) {
       nextCursor = buildCursorCss(this._tool, 'lasso');
     } else if (hoverPoint && this._selectedIds.size > 0 && this._tool.kind !== 'eraser') {
@@ -851,21 +909,69 @@ export class InkLayer {
     return true;
   }
 
-  _renderMainCanvas() {
+  _renderMainCanvas(dirtyRect = null) {
     const ctx = this._mainCtx;
     if (!ctx) return;
 
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this._mainCanvas.width, this._mainCanvas.height);
-
-    if (this._strokes.length === 0) return;
-
+    const dpr = this._canvasDpr || 1;
     const viewBox = {
       left: this._canvasLeft,
       top: this._canvasTop,
       width: this._canvasCssW,
       height: this._canvasCssH,
     };
+
+    if (dirtyRect) {
+      const clearX = Math.max(0, Math.floor((dirtyRect.left - this._canvasLeft) * dpr) - 2);
+      const clearY = Math.max(0, Math.floor((dirtyRect.top - this._canvasTop) * dpr) - 2);
+      const clearR = Math.min(
+        this._mainCanvas.width,
+        Math.ceil((dirtyRect.left + dirtyRect.width - this._canvasLeft) * dpr) + 2,
+      );
+      const clearB = Math.min(
+        this._mainCanvas.height,
+        Math.ceil((dirtyRect.top + dirtyRect.height - this._canvasTop) * dpr) + 2,
+      );
+      if (clearR <= clearX || clearB <= clearY) return;
+
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(clearX, clearY, clearR - clearX, clearB - clearY);
+      if (this._strokes.length > 0) {
+        ctx.beginPath();
+        ctx.rect(clearX, clearY, clearR - clearX, clearB - clearY);
+        ctx.clip();
+
+        const clipBox = {
+          left: this._canvasLeft + clearX / dpr,
+          top: this._canvasTop + clearY / dpr,
+          width: (clearR - clearX) / dpr,
+          height: (clearB - clearY) / dpr,
+        };
+        const hidingSelected = Boolean(this._dragTransform);
+        const visible = [];
+        for (const s of this._strokes) {
+          if (hidingSelected && this._selectedIds.has(s.id)) continue;
+          if (rectsOverlap(this._getStrokeBounds(s), clipBox)) {
+            visible.push(s);
+          }
+        }
+        if (visible.length > 0) {
+          drawStrokes(ctx, visible, {
+            offsetX: this._canvasLeft,
+            offsetY: this._canvasTop,
+            scale: dpr,
+          });
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this._mainCanvas.width, this._mainCanvas.height);
+
+    if (this._strokes.length === 0) return;
 
     const hidingSelected = Boolean(this._dragTransform);
     const visible = [];
@@ -880,7 +986,7 @@ export class InkLayer {
       drawStrokes(ctx, visible, {
         offsetX: this._canvasLeft,
         offsetY: this._canvasTop,
-        scale: this._canvasDpr,
+        scale: dpr,
       });
     }
   }
@@ -891,6 +997,7 @@ export class InkLayer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this._previewCanvas.width, this._previewCanvas.height);
     this._prevPreviewBounds = null;
+    this._prevEraserCursorRect = null;
   }
 
   _renderPreviewOverlay() {
@@ -902,11 +1009,132 @@ export class InkLayer {
       this._renderLassoPreview();
     } else if (this._dragTransform) {
       this._renderDragPreview();
+    } else if (this._isEraserCursorVisible()) {
+      this._renderEraserPreview(true);
     } else if (this._selectedIds.size > 0) {
       this._renderSelectionOverlay();
     } else {
       this._clearPreviewCanvas();
     }
+  }
+
+  _drawEraserCursor(ctx) {
+    const pos = this._eraserCursorPos;
+    if (!pos) return;
+    const dpr = this._canvasDpr || 1;
+    const r = this._getEraserRadius();
+    const isArea = this._eraserMode === 'area';
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(-this._canvasLeft, -this._canvasTop);
+
+    const traceCircle = () => {
+      ctx.beginPath();
+      if (typeof ctx.arc === 'function') {
+        ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+      } else {
+        const segs = 24;
+        for (let i = 0; i <= segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
+          const px = pos.x + Math.cos(a) * r;
+          const py = pos.y + Math.sin(a) * r;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+    };
+
+    traceCircle();
+    ctx.fillStyle = isArea ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.12)';
+    ctx.fill();
+
+    if (!isArea) ctx.setLineDash?.([3, 3]);
+    traceCircle();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+
+    traceCircle();
+    ctx.strokeStyle = '#222222';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.setLineDash?.([]);
+
+    if (!isArea) {
+      const d = 3;
+      ctx.beginPath();
+      ctx.moveTo(pos.x - d, pos.y - d);
+      ctx.lineTo(pos.x + d, pos.y + d);
+      ctx.moveTo(pos.x + d, pos.y - d);
+      ctx.lineTo(pos.x - d, pos.y + d);
+      ctx.strokeStyle = '#222222';
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  _renderEraserPreview(forceFull = false) {
+    const ctx = this._previewCtx;
+    if (!ctx) return;
+    if (!this._isEraserCursorVisible()) {
+      this._renderPreviewOverlay();
+      return;
+    }
+
+    const pos = this._eraserCursorPos;
+    const r = this._getEraserRadius() + 4;
+    const currRect = {
+      left: pos.x - r,
+      top: pos.y - r,
+      width: r * 2,
+      height: r * 2,
+    };
+
+    if (forceFull || this._selectedIds.size > 0 || !this._prevEraserCursorRect) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this._previewCanvas.width, this._previewCanvas.height);
+      if (this._selectedIds.size > 0) {
+        const selected = this._getSelectedStrokes();
+        if (selected.length > 0) this._drawSelectionOverlay(ctx, selected);
+      }
+      this._drawEraserCursor(ctx);
+      this._prevEraserCursorRect = currRect;
+      return;
+    }
+
+    const prev = this._prevEraserCursorRect;
+    const dirtyLeft = Math.min(currRect.left, prev.left);
+    const dirtyTop = Math.min(currRect.top, prev.top);
+    const dirtyRight = Math.max(currRect.left + currRect.width, prev.left + prev.width);
+    const dirtyBottom = Math.max(currRect.top + currRect.height, prev.top + prev.height);
+
+    const dpr = this._canvasDpr || 1;
+    const clearX = Math.max(0, Math.floor((dirtyLeft - this._canvasLeft) * dpr) - 2);
+    const clearY = Math.max(0, Math.floor((dirtyTop - this._canvasTop) * dpr) - 2);
+    const clearR = Math.min(
+      this._previewCanvas.width,
+      Math.ceil((dirtyRight - this._canvasLeft) * dpr) + 2,
+    );
+    const clearB = Math.min(
+      this._previewCanvas.height,
+      Math.ceil((dirtyBottom - this._canvasTop) * dpr) + 2,
+    );
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (clearR > clearX && clearB > clearY) {
+      ctx.clearRect(clearX, clearY, clearR - clearX, clearB - clearY);
+      ctx.beginPath();
+      ctx.rect(clearX, clearY, clearR - clearX, clearB - clearY);
+      ctx.clip();
+    }
+    this._drawEraserCursor(ctx);
+    ctx.restore();
+    this._prevEraserCursorRect = currRect;
   }
 
   _renderShapePreview() {
@@ -1122,22 +1350,28 @@ export class InkLayer {
   }
 
   _handlePenProximity(e, entering) {
-    if (e.pointerType !== 'pen') return;
-    this._lastPenTime = performance.now();
-    this._penInProximity = entering;
-    if (entering) {
-      this._stopTouchScrolling();
-      const eraseBtn = penEraseHover(e);
-      const lassoBtn = !eraseBtn && penLassoHover(e);
-      if (eraseBtn !== this._hoverEraserActive || lassoBtn !== this._hoverLassoActive) {
-        this._hoverEraserActive = eraseBtn;
-        this._hoverLassoActive = lassoBtn;
+    if (e.pointerType === 'pen') {
+      this._lastPenTime = performance.now();
+      this._penInProximity = entering;
+      if (entering) {
+        this._stopTouchScrolling();
+        const eraseBtn = penEraseHover(e);
+        const lassoBtn = !eraseBtn && penLassoHover(e);
+        if (eraseBtn !== this._hoverEraserActive || lassoBtn !== this._hoverLassoActive) {
+          this._hoverEraserActive = eraseBtn;
+          this._hoverLassoActive = lassoBtn;
+          this._updateCursor();
+        }
+      } else if (this._hoverEraserActive || this._hoverLassoActive) {
+        this._hoverEraserActive = false;
+        this._hoverLassoActive = false;
         this._updateCursor();
       }
-    } else if (this._hoverEraserActive || this._hoverLassoActive) {
-      this._hoverEraserActive = false;
-      this._hoverLassoActive = false;
+    }
+    if (!entering && (e.pointerType === 'pen' || e.pointerType === 'mouse') && this._eraserCursorPos) {
+      this._eraserCursorPos = null;
       this._updateCursor();
+      this._renderPreviewOverlay();
     }
   }
 
@@ -1394,12 +1628,14 @@ export class InkLayer {
 
     if (isEraser) {
       this._activeMode = 'erase';
-      this._erasedInGesture = [];
+      this._startEraseSession();
       this._lastErasePos = { x: pt.x, y: pt.y };
+      this._eraserCursorPos = { x: pt.x, y: pt.y };
       this._hoverEraserActive = true;
       this._hoverLassoActive = false;
       this._updateCursor();
-      this._eraseAtPoint(pt.x, pt.y);
+      this._eraseAlongSegment(null, pt);
+      this._renderEraserPreview();
       return;
     }
 
@@ -1576,6 +1812,14 @@ export class InkLayer {
         const pt = this._eventToPoint(e);
         this._lastPointerPos = { x: pt.x, y: pt.y };
         this._pointerMovedSinceCopy = true;
+        const showEraser = this._tool.kind === 'eraser' || this._hoverEraserActive;
+        if (showEraser) {
+          this._eraserCursorPos = { x: pt.x, y: pt.y };
+          this._renderEraserPreview();
+        } else if (this._eraserCursorPos) {
+          this._eraserCursorPos = null;
+          this._renderPreviewOverlay();
+        }
         this._updateCursor(pt);
       }
       return;
@@ -1588,10 +1832,23 @@ export class InkLayer {
     const events = coalesced && coalesced.length > 0 ? coalesced : [e];
 
     if (this._activeMode === 'erase') {
+      let dirtyRect = null;
+      let lastPt = null;
       for (const ev of events) {
         const pt = this._eventToPoint(ev);
-        this._eraseAlongSegment(this._lastErasePos, pt);
+        const segDirty = this._eraseAlongSegment(this._lastErasePos, pt, { deferRender: true });
+        if (segDirty) {
+          dirtyRect = this._unionRects(dirtyRect, segDirty);
+        }
         this._lastErasePos = { x: pt.x, y: pt.y };
+        lastPt = pt;
+      }
+      if (dirtyRect) {
+        this._renderMainCanvas(dirtyRect);
+      }
+      if (lastPt) {
+        this._eraserCursorPos = { x: lastPt.x, y: lastPt.y };
+        this._renderEraserPreview();
       }
       return;
     }
@@ -1705,30 +1962,17 @@ export class InkLayer {
       if (!isCancel) {
         const pt = this._eventToPoint(e);
         this._eraseAlongSegment(this._lastErasePos, pt);
+        this._eraserCursorPos =
+          this._tool.kind === 'eraser' || (e.pointerType === 'pen' && penEraseHover(e))
+            ? { x: pt.x, y: pt.y }
+            : null;
+      } else {
+        this._eraserCursorPos = null;
       }
       this._lastErasePos = null;
-      const erased = this._erasedInGesture;
-      this._erasedInGesture = [];
-      this._hoverEraserActive = false;
+      this._hoverEraserActive = !isCancel && e.pointerType === 'pen' && penEraseHover(e);
+      this._commitEraseSession();
       this._updateCursor();
-
-      if (erased.length > 0) {
-        const prevToken = this._currentToken;
-        this._currentToken = Symbol('state');
-        this._undoStack.push({
-          type: 'erase',
-          items: erased,
-          strokes: erased.map((it) => it.stroke),
-          prevToken,
-        });
-        this._redoStack = [];
-        const selChanged = this._pruneSelection();
-        this._recomputeLogicalSize();
-        this._renderPreviewOverlay();
-        if (selChanged) this._notifySelectionChange();
-        const removed = erased.map((it) => cloneStroke(it.stroke));
-        this._onChange({ added: [], removed });
-      }
       return;
     }
 
@@ -1954,19 +2198,10 @@ export class InkLayer {
       } catch {}
     }
 
-    let committedRemoved = null;
-    if (commitErase && this._activeMode === 'erase' && this._erasedInGesture.length > 0) {
-      const erased = this._erasedInGesture;
-      const prevToken = this._currentToken;
-      this._currentToken = Symbol('state');
-      this._undoStack.push({
-        type: 'erase',
-        items: erased,
-        strokes: erased.map((it) => it.stroke),
-        prevToken,
-      });
-      this._redoStack = [];
-      committedRemoved = erased.map((it) => cloneStroke(it.stroke));
+    let committedErase = false;
+    if (commitErase && this._activeMode === 'erase' && this._eraseSession?.removedOrig.size > 0) {
+      this._commitEraseSession(true);
+      committedErase = true;
     }
 
     const hadDragTransform = Boolean(this._dragTransform);
@@ -1978,20 +2213,17 @@ export class InkLayer {
     this._activeStroke = null;
     this._lassoPoints = [];
     this._dragTransform = null;
-    this._erasedInGesture = [];
+    if (!committedErase) {
+      this._eraseSession = null;
+    }
     this._lastErasePos = null;
+    this._eraserCursorPos = null;
     this._stopTouchScrolling();
 
     if (hadDragTransform) {
       this._renderMainCanvas();
     }
     this._renderPreviewOverlay();
-
-    if (committedRemoved) {
-      this._pruneSelection();
-      this._recomputeLogicalSize();
-      this._onChange({ added: [], removed: committedRemoved });
-    }
   }
 
   _copySelection() {
@@ -2183,42 +2415,162 @@ export class InkLayer {
     }
   }
 
-  _eraseAlongSegment(fromPos, toPos) {
-    if (!fromPos) {
-      this._eraseAtPoint(toPos.x, toPos.y);
-      return;
-    }
-    const dist = Math.hypot(toPos.x - fromPos.x, toPos.y - fromPos.y);
-    const stepSize = Math.max(2, ERASER_RADIUS_PX * 0.5);
-    const steps = Math.max(1, Math.ceil(dist / stepSize));
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      this._eraseAtPoint(
-        fromPos.x + (toPos.x - fromPos.x) * t,
-        fromPos.y + (toPos.y - fromPos.y) * t,
-      );
-    }
+  _getPageScale() {
+    if (!this._previewCanvas || this._canvasCssW <= 0 || this._canvasCssH <= 0) return 1;
+    const rect = this._previewCanvas.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return 1;
+    return (this._canvasCssW / rect.width + this._canvasCssH / rect.height) / 2;
   }
 
-  _eraseAtPoint(x, y) {
-    if (this._strokes.length === 0) return;
-    const radius =
+  _getEraserRadius() {
+    const scale = this._getPageScale();
+    if (this._eraserMode === 'area') {
+      return Math.max(1, (this._eraserSize / 2) * scale);
+    }
+    const baseRadius =
       this._tool.kind === 'eraser' && Number.isFinite(this._tool.width)
         ? Math.max(ERASER_RADIUS_PX, this._tool.width / 2)
         : ERASER_RADIUS_PX;
+    return baseRadius * scale;
+  }
 
-    let hitAny = false;
+  _unionRects(a, b) {
+    if (!a) return b ? { left: b.left, top: b.top, width: b.width, height: b.height } : null;
+    if (!b) return a;
+    const right = Math.max(a.left + a.width, b.left + b.width);
+    const bottom = Math.max(a.top + a.height, b.top + b.height);
+    const left = Math.min(a.left, b.left);
+    const top = Math.min(a.top, b.top);
+    return { left, top, width: right - left, height: bottom - top };
+  }
+
+  _startEraseSession() {
+    const origIndexById = new Map();
+    for (let i = 0; i < this._strokes.length; i++) {
+      origIndexById.set(this._strokes[i].id, i);
+    }
+    this._eraseSession = {
+      origIndexById,
+      removedOrig: new Map(),
+      createdIds: new Set(),
+    };
+  }
+
+  _eraseAlongSegment(fromPos, toPos, { deferRender = false } = {}) {
+    if (this._strokes.length === 0 || !this._eraseSession || !toPos) return null;
+    const e0 = fromPos || toPos;
+    const e1 = toPos;
+    const radius = this._getEraserRadius();
+    const isArea = this._eraserMode === 'area';
+    const session = this._eraseSession;
+
+    const capBox = {
+      left: Math.min(e0.x, e1.x) - radius,
+      top: Math.min(e0.y, e1.y) - radius,
+      width: Math.abs(e1.x - e0.x) + radius * 2,
+      height: Math.abs(e1.y - e0.y) + radius * 2,
+    };
+
+    let dirtyRect = null;
     for (let i = this._strokes.length - 1; i >= 0; i--) {
       const stroke = this._strokes[i];
-      if (hitTest(stroke, x, y, radius)) {
+      const sBounds = this._getStrokeBounds(stroke);
+      if (!rectsOverlap(sBounds, capBox)) continue;
+
+      if (!isArea) {
+        if (!hitTestCapsule(stroke, e0, e1, radius)) continue;
         this._strokes.splice(i, 1);
-        this._erasedInGesture.push({ index: i, stroke: cloneStroke(stroke) });
-        hitAny = true;
+        if (session.createdIds.has(stroke.id)) {
+          session.createdIds.delete(stroke.id);
+        } else if (!session.removedOrig.has(stroke.id)) {
+          session.removedOrig.set(stroke.id, {
+            index: session.origIndexById.get(stroke.id) ?? i,
+            stroke: cloneStroke(stroke),
+          });
+        }
+        dirtyRect = this._unionRects(dirtyRect, sBounds);
+        continue;
+      }
+
+      const res = eraseStrokeByCapsule(stroke, e0, e1, radius);
+      if (!res.hit) continue;
+
+      if (session.createdIds.has(stroke.id)) {
+        session.createdIds.delete(stroke.id);
+      } else if (!session.removedOrig.has(stroke.id)) {
+        session.removedOrig.set(stroke.id, {
+          index: session.origIndexById.get(stroke.id) ?? i,
+          stroke: cloneStroke(stroke),
+        });
+      }
+
+      this._strokes.splice(i, 1, ...res.strokes);
+      for (const next of res.strokes) {
+        session.createdIds.add(next.id);
+      }
+
+      if (res.strokes.length === 0 || (sBounds.width <= 400 && sBounds.height <= 400)) {
+        dirtyRect = this._unionRects(dirtyRect, sBounds);
+      } else {
+        const pad = maxStrokeHalfWidth(stroke) + 16;
+        dirtyRect = this._unionRects(dirtyRect, {
+          left: capBox.left - pad,
+          top: capBox.top - pad,
+          width: capBox.width + pad * 2,
+          height: capBox.height + pad * 2,
+        });
       }
     }
 
-    if (hitAny) {
-      this._renderMainCanvas();
+    if (dirtyRect && !deferRender) {
+      this._renderMainCanvas(dirtyRect);
     }
+    return dirtyRect;
+  }
+
+  _commitEraseSession(skipPreview = false) {
+    const session = this._eraseSession;
+    this._eraseSession = null;
+    if (!session || session.removedOrig.size === 0) {
+      if (!skipPreview) this._renderPreviewOverlay();
+      return;
+    }
+
+    const removedItems = Array.from(session.removedOrig.values())
+      .sort((a, b) => a.index - b.index);
+    const addedStrokes = this._strokes
+      .filter((s) => session.createdIds.has(s.id))
+      .map(cloneStroke);
+
+    const prevToken = this._currentToken;
+    this._currentToken = Symbol('state');
+
+    if (addedStrokes.length === 0) {
+      const items = [...removedItems].reverse();
+      this._undoStack.push({
+        type: 'erase',
+        items,
+        strokes: items.map((it) => it.stroke),
+        prevToken,
+      });
+    } else {
+      this._undoStack.push({
+        type: 'replace',
+        removedItems,
+        addedStrokes,
+        prevToken,
+      });
+    }
+    this._redoStack = [];
+
+    const selChanged = this._pruneSelection();
+    this._recomputeLogicalSize();
+    this._renderMainCanvas();
+    if (!skipPreview) this._renderPreviewOverlay();
+    if (selChanged) this._notifySelectionChange();
+    this._onChange({
+      added: addedStrokes.map(cloneStroke),
+      removed: removedItems.map((it) => cloneStroke(it.stroke)),
+    });
   }
 }

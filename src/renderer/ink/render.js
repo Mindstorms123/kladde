@@ -7,7 +7,7 @@ function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
 }
 
-function strokeHalfWidth(stroke, p = 0.5) {
+export function strokeHalfWidth(stroke, p = 0.5) {
   const baseWidth = Number.isFinite(stroke?.width) && stroke.width > 0 ? stroke.width : 2;
   if (stroke?.kind === 'highlighter') {
     return baseWidth / 2;
@@ -18,7 +18,7 @@ function strokeHalfWidth(stroke, p = 0.5) {
   return Math.max(0.25, (baseWidth * scale) / 2);
 }
 
-function maxStrokeHalfWidth(stroke) {
+export function maxStrokeHalfWidth(stroke) {
   const baseWidth = Number.isFinite(stroke?.width) && stroke.width > 0 ? stroke.width : 2;
   if (stroke?.kind === 'highlighter') return baseWidth / 2;
   return Math.max(0.25, (baseWidth * 1.75) / 2);

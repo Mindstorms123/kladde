@@ -42,7 +42,36 @@
       <button data-pen="#c8322d" class="farbe" style="--c:#c8322d" title="Stift rot"></button>
       <button data-pen="#2e8b57" class="farbe" style="--c:#2e8b57" title="Stift grün"></button>
       <button data-marker="#ffd400" class="farbe marker" style="--c:#ffd400" title="Textmarker gelb"></button>
-      <button data-eraser title="Radierer (oder Radier-Ende des Stifts)">Radierer</button>
+      <div class="radierer-box">
+        <button type="button" data-eraser id="radierer-knopf" aria-haspopup="true" aria-expanded="false" title="Radierer (oder Radier-Ende des Stifts)">Radierer ▾</button>
+        <div id="radierer-menue" class="radierer-menue versteckt" role="menu" aria-label="Radierer">
+          <button type="button" role="menuitemradio" class="radierer-art" data-eraser-mode="stroke" title="Löscht ganze berührte Striche">
+            <span class="rad-titel">Strich-Radierer</span>
+            <span class="rad-sub">Löscht ganze Striche</span>
+          </button>
+          <div class="radierer-trenner"></div>
+          <div class="radierer-kopf">Bereichs-Radierer</div>
+          <div class="radierer-groessen">
+            <button type="button" role="menuitemradio" data-eraser-mode="area" data-eraser-preset="S" data-eraser-size="6" title="Klein (6 px)">
+              <span class="rad-punkt" style="--d:6px"></span>
+              <span>Klein (S)</span>
+            </button>
+            <button type="button" role="menuitemradio" data-eraser-mode="area" data-eraser-preset="M" data-eraser-size="14" title="Mittel (14 px)">
+              <span class="rad-punkt" style="--d:14px"></span>
+              <span>Mittel (M)</span>
+            </button>
+            <button type="button" role="menuitemradio" data-eraser-mode="area" data-eraser-preset="L" data-eraser-size="28" title="Groß (28 px)">
+              <span class="rad-punkt" style="--d:22px"></span>
+              <span>Groß (L)</span>
+            </button>
+          </div>
+          <label class="radierer-regler">
+            <span>Größe</span>
+            <input type="range" id="radierer-groesse" min="4" max="48" step="1" value="14" aria-label="Radierer-Größe in Pixel">
+            <span id="radierer-groesse-wert">14 px</span>
+          </label>
+        </div>
+      </div>
       <button data-lasso title="Lasso-Auswahl (oder Seitentaste des Stifts)">Lasso</button>
       <div class="formen-box">
         <button type="button" id="formen-knopf" aria-haspopup="true" aria-expanded="false" title="Form zeichnen">Formen ▾</button>

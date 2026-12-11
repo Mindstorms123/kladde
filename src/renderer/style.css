@@ -87,6 +87,39 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .farbe.aktiv { background: var(--papier-2); border-color: var(--tinte); color: inherit; }
 select { border: 1px solid var(--linie); border-radius: 6px; background: var(--blatt); padding: 4px 6px; min-height: 32px; }
 
+/* Radierer-Menü */
+.radierer-box { position: relative; }
+.radierer-menue {
+  position: absolute; top: calc(100% + 4px); left: 0; width: 244px;
+  display: flex; flex-direction: column; gap: 6px; padding: 8px;
+  background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); z-index: 50;
+}
+.radierer-menue.versteckt { display: none; }
+.radierer-art {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  padding: 6px 8px; border-radius: 6px; text-align: left; min-height: 0;
+}
+.radierer-art .rad-titel { font-size: 13px; font-weight: 600; }
+.radierer-art .rad-sub { font-size: 11px; opacity: .75; }
+.radierer-trenner { height: 1px; background: var(--linie); margin: 2px 0; }
+.radierer-kopf { font-size: 11.5px; font-weight: 600; color: var(--grau); padding: 0 2px; }
+.radierer-groessen { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.radierer-groessen button {
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px;
+  padding: 6px 4px; min-height: 52px; border-radius: 6px; font-size: 11px; line-height: 1.15;
+}
+.radierer-groessen .rad-punkt {
+  width: var(--d, 12px); height: var(--d, 12px); border-radius: 50%;
+  border: 1.5px solid currentColor; background: rgba(127, 127, 127, .14); flex: none;
+}
+.radierer-regler {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--grau); padding: 2px 2px 0;
+}
+.radierer-regler input[type="range"] { width: 100%; min-width: 0; accent-color: var(--akzent); }
+#radierer-groesse-wert { min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; color: var(--tinte); }
+
 /* Formen-Menü & Schalter */
 .formen-box { position: relative; }
 .formen-menue {

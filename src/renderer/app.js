@@ -140,13 +140,22 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest?.('#kontext-menue')) closeContextMenu();
   if (!e.target.closest?.('.suche-box')) hideSearchResults();
   if (!e.target.closest?.('.formen-box')) setShapesMenuOpen(false);
+  if (!e.target.closest?.('.radierer-box')) setEraserMenuOpen(false);
 });
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest?.('.formen-box')) setShapesMenuOpen(false);
+  if (!e.target.closest?.('.radierer-box')) setEraserMenuOpen(false);
+}, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeContextMenu();
     hideSearchResults();
     if (isShapesMenuOpen()) {
       setShapesMenuOpen(false);
+      e.stopImmediatePropagation?.();
+    }
+    if (isEraserMenuOpen()) {
+      setEraserMenuOpen(false);
       e.stopImmediatePropagation?.();
     }
   }
@@ -745,6 +754,11 @@ $('#suche').addEventListener('focus', (e) => {
 let recognizeShapes = localStorage.getItem('formenErkennen') === '1';
 let currentPenColor = '#1d2a44';
 
+const ERASER_PRESETS = new Map([[6, 'S'], [14, 'M'], [28, 'L']]);
+let eraserMode = localStorage.getItem('radiererArt') === 'area' ? 'area' : 'stroke';
+const savedEraserSize = Number(localStorage.getItem('radiererGroesse'));
+let eraserSize = Number.isFinite(savedEraserSize) && savedEraserSize >= 4 && savedEraserSize <= 48 ? savedEraserSize : 14;
+
 function isShapesMenuOpen() {
   return !$('#formen-menue').classList.contains('versteckt');
 }
@@ -753,6 +767,37 @@ function setShapesMenuOpen(open) {
   $('#formen-menue').classList.toggle('versteckt', !open);
   $('#formen-knopf').setAttribute('aria-expanded', String(Boolean(open)));
 }
+
+function isEraserMenuOpen() {
+  return !$('#radierer-menue').classList.contains('versteckt');
+}
+
+function setEraserMenuOpen(open) {
+  $('#radierer-menue').classList.toggle('versteckt', !open);
+  $('#radierer-knopf').setAttribute('aria-expanded', String(Boolean(open)));
+}
+
+function updateEraserUi() {
+  const btn = $('#radierer-knopf');
+  if (eraserMode === 'stroke') {
+    btn.textContent = 'Radierer ▾';
+  } else {
+    const tag = ERASER_PRESETS.get(eraserSize) || `${eraserSize}px`;
+    btn.textContent = `Radierer · ${tag} ▾`;
+  }
+  document.querySelectorAll('#radierer-menue [data-eraser-mode]').forEach((item) => {
+    const isStrokeItem = item.dataset.eraserMode === 'stroke';
+    const active = isStrokeItem
+      ? eraserMode === 'stroke'
+      : eraserMode === 'area' && Number(item.dataset.eraserSize) === eraserSize;
+    item.classList.toggle('aktiv', active);
+    item.setAttribute('aria-checked', String(active));
+  });
+  $('#radierer-groesse').value = String(eraserSize);
+  $('#radierer-groesse-wert').textContent = `${eraserSize} px`;
+  view.setTool({ eraserMode, eraserSize });
+}
+updateEraserUi();
 
 function updateShapeRecognitionBtn() {
   const btn = $('#formen-erkennen');
@@ -766,7 +811,10 @@ function showMode(m) {
   $('#text-werkzeuge').classList.toggle('versteckt', m !== 'text');
   $('#medien-werkzeuge').classList.toggle('versteckt', m !== 'text');
   $('#stift-werkzeuge').classList.toggle('versteckt', m !== 'pen');
-  if (m !== 'pen') setShapesMenuOpen(false);
+  if (m !== 'pen') {
+    setShapesMenuOpen(false);
+    setEraserMenuOpen(false);
+  }
   view.editInk?.setShapeRecognition(recognizeShapes);
 }
 
@@ -808,10 +856,36 @@ document.querySelectorAll('[data-pen]').forEach((b) => b.addEventListener('click
   selectTool(b, { kind: 'pen', color: b.dataset.pen, width: width() });
 }));
 document.querySelectorAll('[data-marker]').forEach((b) => b.addEventListener('click', () => selectTool(b, { kind: 'highlighter', color: b.dataset.marker, width: width() * 5 })));
-$('[data-eraser]').addEventListener('click', (e) => selectTool(e.currentTarget, { kind: 'eraser' }));
+$('[data-eraser]').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const willOpen = !isEraserMenuOpen();
+  setShapesMenuOpen(false);
+  selectTool(e.currentTarget, { kind: 'eraser', eraserMode, eraserSize });
+  setEraserMenuOpen(willOpen);
+});
+document.querySelectorAll('#radierer-menue [data-eraser-mode]').forEach((b) => b.addEventListener('click', () => {
+  eraserMode = b.dataset.eraserMode === 'area' ? 'area' : 'stroke';
+  if (eraserMode === 'area' && b.dataset.eraserSize) {
+    eraserSize = Number(b.dataset.eraserSize);
+    localStorage.setItem('radiererGroesse', String(eraserSize));
+  }
+  localStorage.setItem('radiererArt', eraserMode);
+  updateEraserUi();
+  selectTool($('[data-eraser]'), { kind: 'eraser', eraserMode, eraserSize });
+  setEraserMenuOpen(false);
+}));
+$('#radierer-groesse').addEventListener('input', (e) => {
+  eraserMode = 'area';
+  eraserSize = Number(e.target.value);
+  localStorage.setItem('radiererArt', eraserMode);
+  localStorage.setItem('radiererGroesse', String(eraserSize));
+  updateEraserUi();
+  selectTool($('[data-eraser]'), { kind: 'eraser', eraserMode, eraserSize });
+});
 $('[data-lasso]').addEventListener('click', (e) => selectTool(e.currentTarget, { kind: 'lasso' }));
 $('#formen-knopf').addEventListener('click', (e) => {
   e.stopPropagation();
+  setEraserMenuOpen(false);
   setShapesMenuOpen(!isShapesMenuOpen());
 });
 /** Formwerkzeug verlassen → normaler Stift in der zuletzt gewählten Farbe */
@@ -840,9 +914,15 @@ $('#breite').addEventListener('change', () => {
   if (t.kind === 'highlighter') view.setTool({ width: width() * 5 });
 });
 
-// Beim Aufziehen einer Form mit der Maus soll autoPen nicht sofort in den Textmodus wechseln
+// Beim Aufziehen einer Form oder Radieren mit der Maus soll autoPen nicht sofort in den Textmodus wechseln
 $('#blatt').addEventListener('pointerdown', (e) => {
-  if (view.autoPen && view.mode === 'pen' && e.pointerType === 'mouse' && e.button === 0 && view.tool?.kind === 'shape') {
+  if (
+    view.autoPen &&
+    view.mode === 'pen' &&
+    e.pointerType === 'mouse' &&
+    e.button === 0 &&
+    (view.tool?.kind === 'shape' || view.tool?.kind === 'eraser')
+  ) {
     view.autoPen = false;
     Promise.resolve().then(() => { view.autoPen = true; });
   }
@@ -904,6 +984,7 @@ document.addEventListener('keydown', (e) => {
   else if (!inText && !mod && e.key.toLowerCase() === 'p') view.setMode('pen');
   else if (!inText && !mod && e.key.toLowerCase() === 't') view.setMode('text');
   else if (e.key === 'Escape' && view.mode === 'pen' && isShapesMenuOpen()) setShapesMenuOpen(false);
+  else if (e.key === 'Escape' && view.mode === 'pen' && isEraserMenuOpen()) setEraserMenuOpen(false);
   else if (e.key === 'Escape' && view.mode === 'pen' && view.tool?.kind === 'shape') backToPen();
   else if (e.key === 'Escape' && view.mode === 'pen') view.setMode('text');
 });
