@@ -307,7 +307,7 @@ export class MediaController {
     return [obj, chip];
   }
 
-  async insertFiles(files, target = null) {
+  async insertFiles(files, target = null, { plainAttachment = false } = {}) {
     if (!this.view.page || this.view.readOnly || this.view.saving || !files?.length) return;
     const insertTarget = target || this.captureCaretTarget();
 
@@ -320,6 +320,12 @@ export class MediaController {
       const stepTarget = insertTarget?.outline
         ? insertTarget
         : (insertTarget && Number.isFinite(insertTarget.left) ? { left: insertTarget.left, top: insertTarget.top } : this._defaultFreePosition());
+
+      // HTML-Dateien interaktiv einbetten (außer ausdrücklich „Datei als Anhang“)
+      if (!plainAttachment && this.view.html?.accepts(name, type)) {
+        await this.view.html.insertFile(file, stepTarget);
+        continue;
+      }
 
       if (kind === 'image') {
         try {

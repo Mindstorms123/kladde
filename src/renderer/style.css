@@ -571,3 +571,37 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 .leiste > .rechts { margin-left: 0; }
 .leiste > .suche-box { margin-left: auto; }
 #medien-werkzeuge, #stift-werkzeuge { border-right: 0; }
+
+/* Eingebettete HTML-Dateien: live im sandboxed iframe; Tinte (z-index 10/11) liegt darüber,
+   Kopfleiste und Griff (z-index 12) über der Tinte */
+.kl-outline.kl-htmlbox { min-height: 0; }
+.kl-outline.kl-htmlbox:hover, .kl-outline.kl-htmlbox:focus-within { box-shadow: none; }
+.kl-html-embed { position: relative; font-family: var(--schrift-ui); font-size: 12px; line-height: 1.2; }
+.kl-html-kopf {
+  position: absolute; left: -1px; bottom: 100%; z-index: 12;
+  display: flex; align-items: center; gap: 1px; max-width: calc(100% + 2px);
+  padding: 1px 2px 1px 6px; border: 1px solid var(--linie); border-bottom: 0; border-radius: 6px 6px 0 0;
+  background: var(--papier); color: var(--tinte); white-space: nowrap; user-select: none;
+}
+.kl-html-name { cursor: move; overflow: hidden; text-overflow: ellipsis; min-width: 40px; max-width: 220px; padding-right: 4px; font-weight: 600; }
+.kl-html-kopf button { min-height: 22px; padding: 1px 6px; border-radius: 4px; font-size: 12px; flex: none; }
+.kl-html-kopf button.aktiv { background: var(--akzent); color: #fff; }
+.kl-html-kopf .kl-html-weg:hover:not(:disabled) { color: var(--gefahr); }
+.kl-html-buehne { position: relative; background: #fff; border: 1px solid var(--linie); box-sizing: content-box; }
+.kl-html-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+.kl-html-griff {
+  position: absolute; right: -7px; bottom: -7px; z-index: 12; width: 14px; height: 14px;
+  border: 2px solid var(--akzent); border-radius: 3px; background: #fff; cursor: nwse-resize; touch-action: none;
+}
+.kl-html-zieht .kl-html-frame { pointer-events: none; }
+.kl-html-zieht .kl-html-buehne { outline: 2px dashed var(--akzent); outline-offset: 2px; }
+.kl-html-bedienen .kl-html-buehne { border-color: var(--akzent); box-shadow: 0 0 0 1px var(--akzent); }
+.kl-html-fehler { position: absolute; inset: 0; display: flex; align-items: flex-end; overflow: hidden; background: #f4f1e8; }
+.kl-html-fehler img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: .55; margin: 0; }
+.kl-html-fehler span { position: relative; margin: 8px; padding: 4px 8px; border-radius: 6px; background: var(--blatt); color: var(--gefahr); border: 1px solid var(--linie); }
+/* Stiftmodus über „Bedienen“-Einbettung: Stift-Ebene lässt den Zeiger durch */
+.kl-page.kl-pen-mode.kl-html-durch > canvas { pointer-events: none !important; }
+.kl-html-parkplatz { position: fixed; left: -10000px; top: 0; width: 1px; height: 1px; overflow: hidden; visibility: hidden; pointer-events: none; }
+.kl-htmlbox [data-kl-hidden] { display: none !important; }
+/* … und Rahmen anderer („Zeichnen“-)Einbettungen fangen dann nichts ab, damit die Seite den Wechsel bemerkt */
+.kl-page.kl-pen-mode.kl-html-durch .kl-html-embed:not(.kl-html-bedienen) .kl-html-frame { pointer-events: none; }

@@ -44,6 +44,12 @@ const makeApi = (call) => ({
     showImageMenu: () => call('media:showImageMenu'),
     saveFile: (opts) => call('media:saveFile', opts),
   },
+  html: {
+    register: (bytes, opts) => call('html:register', bytes, opts),
+    release: (tokens) => call('html:release', tokens),
+    preview: (token, width, height) => call('html:preview', token, width, height),
+    openWindow: (token, opts) => call('html:openWindow', token, opts),
+  },
   app: { openExternal: (url) => call('app:openExternal', url), info: () => call('app:info') },
   demo: {
     setOffline: (v) => call('demo:setOffline', v),
