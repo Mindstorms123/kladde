@@ -12,6 +12,9 @@ import {
 import { MediaController } from './media/controller.js';
 import { collectReferencedParts } from './media/logic.js';
 import { CodeController } from './code/controller.js';
+import { PaperLayer } from './paper/layer.js';
+import { normalizePaper, samePaper } from './paper/patterns.js';
+import { needsInkAttachmentUpdate, attachmentHasContent } from './paper/model.js';
 
 const RES_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
 const SAFE_HREF = /^(https?:|mailto:|onenote:)/i;
@@ -174,6 +177,10 @@ export class PageView {
     this.baseInk?.destroy();
     this.editInk?.destroy();
     this.baseInk = this.editInk = null;
+    this.paperLayer?.destroy();
+    this.paperLayer = null;
+    this.paper = this._paperBase = null;
+    this._paperDirty = false;
     this.scroller.replaceChildren();
     this.page = null;
     this._dirtyText = false;
@@ -229,6 +236,13 @@ export class PageView {
     this.scroller.append(page);
     this.page = page;
     this.contentEl = contentEl;
+
+    // Papier-Hintergrund (Linien/Kästchen): aktueller Stand und zuletzt übertragener Stand (Basis)
+    this.paper = normalizePaper(localInk?.paper);
+    this._paperBase = queued ? normalizePaper(baseInk?.paper) : this.paper;
+    this._paperDirty = false;
+    this.paperLayer = new PaperLayer(page);
+    this.paperLayer.set(this.paper);
 
     // Basis-Container aus baseDoc sammeln, falls ein Offline-Stand neu geladen wird
     const baseContainers = new Map();
@@ -305,7 +319,7 @@ export class PageView {
       const img = baseDoc.body?.querySelector(`img[data-id="kl-ink-${CSS.escape(gid)}"]`);
       if (img) baseGroups[gid] = g;
     }
-    this.localInk = { groups: baseGroups };
+    this.localInk = { groups: baseGroups, paper: this._paperBase };
 
     const strokes = [];
     for (const [gid, g] of Object.entries(localInk?.groups || {})) {
@@ -350,7 +364,19 @@ export class PageView {
   }
 
   isDirty() {
-    return !!this.page && (this._dirtyText || this._inkDirty());
+    return !!this.page && (this._dirtyText || this._paperDirty || this._inkDirty());
+  }
+
+  getPaper() { return this.paper; }
+
+  /** Papier-Hintergrund der Seite ändern (null = ohne). Wird mit dem Vektor-Anhang gespeichert. */
+  setPaper(paper) {
+    if (!this.page || this.readOnly || this.saving) return false;
+    this.paper = normalizePaper(paper);
+    this.paperLayer?.set(this.paper);
+    this._paperDirty = !samePaper(this.paper, this._paperBase);
+    this.onDirty(this.isDirty());
+    return true;
   }
 
   setMode(mode, { auto = false } = {}) {
@@ -574,9 +600,13 @@ export class PageView {
         }
       }
       Object.assign(groupsAfter, plan.groupsAfter);
-      if (inkCommands.length) await this._inkAttachmentCommands(groupsAfter, inkCommands, binaries);
     } else {
       Object.assign(groupsAfter, this.localInk.groups);
+    }
+    // Anhang kladde-ink.json bei geänderten Strichen oder geändertem Papier (auch ganz ohne Striche)
+    const paper = this.paper;
+    if (needsInkAttachmentUpdate({ strokeCommandCount: inkCommands.length, paper, paperBase: this._paperBase })) {
+      await this._inkAttachmentCommands(groupsAfter, inkCommands, binaries, paper);
     }
     const commands = [...textCommands, ...inkCommands];
     return {
@@ -584,7 +614,7 @@ export class PageView {
       textCommands,
       inkCommands,
       binaries,
-      inkAfter: { groups: groupsAfter },
+      inkAfter: { groups: groupsAfter, paper },
       textChanged,
       savedIds,
       currentHtml: this.exportCurrentHtml(),
@@ -595,8 +625,8 @@ export class PageView {
   }
 
   /** Strichdaten zusätzlich als Seitenanhang kladde-ink.json mitschicken (andere Kladde-Geräte lesen ihn). */
-  async _inkAttachmentCommands(groupsAfter, inkCommands, binaries) {
-    const hasGroups = Object.values(groupsAfter).some((g) => g.strokes?.length);
+  async _inkAttachmentCommands(groupsAfter, inkCommands, binaries, paper = this.paper) {
+    const hasGroups = attachmentHasContent(groupsAfter, paper);
     const partName = `kladdeink${uid().slice(0, 8)}`;
     let top = 120;
     for (const el of this.contentEl?.children || []) top = Math.max(top, el.offsetTop + el.offsetHeight);
@@ -605,7 +635,7 @@ export class PageView {
     if (!cmds.length) return;
     inkCommands.push(...cmds);
     if (hasGroups) {
-      const { bytes } = encodeInkPayload({ groups: groupsAfter }, { updatedAt: Date.now() });
+      const { bytes } = encodeInkPayload({ groups: groupsAfter, paper }, { updatedAt: Date.now() });
       binaries.push({ name: partName, type: 'application/json', data: bytes });
     }
     this._inkAttachmentNext = hasGroups
@@ -621,6 +651,8 @@ export class PageView {
   applyInkSaved(inkAfter, savedIds) {
     this.localInk = inkAfter;
     if (this._inkAttachmentNext) { this._inkAttachment = this._inkAttachmentNext; this._inkAttachmentNext = null; }
+    this._paperBase = normalizePaper(inkAfter.paper);
+    this._paperDirty = !samePaper(this.paper, this._paperBase);
     this._hasOfflineInk = false;
     const groupOf = new Map();
     for (const [gid, g] of Object.entries(inkAfter.groups)) for (const s of g.strokes) groupOf.set(s.id, gid);
@@ -638,6 +670,7 @@ export class PageView {
   /** Nach Offline-Speichern: UI als gespeichert markieren, Ausgangszustand (baseHtml/localInk) aber unangetastet lassen. */
   applyOfflineSaved(hasInkDiff) {
     this._dirtyText = false;
+    this._paperDirty = false;
     this._inkPending = false;
     this._hasOfflineInk = !!hasInkDiff;
     this.editInk?.markSaved();
@@ -749,8 +782,9 @@ export async function buildConflictCopyPayload(currentHtml, inkAfter, copyTitle)
     doc.body.append(div);
   }
   const groups = Object.fromEntries(Object.entries(inkAfter?.groups || {}).filter(([, g]) => g.strokes?.length));
-  if (Object.keys(groups).length) {
-    const { bytes } = encodeInkPayload({ groups }, { updatedAt: Date.now() });
+  const paper = normalizePaper(inkAfter?.paper);
+  if (attachmentHasContent(groups, paper)) {
+    const { bytes } = encodeInkPayload({ groups, paper }, { updatedAt: Date.now() });
     binaries.push({ name: 'kladdeink', type: 'application/json', data: bytes });
     const box = doc.createElement('div');
     box.setAttribute('data-id', INK_BOX_DATA_ID);

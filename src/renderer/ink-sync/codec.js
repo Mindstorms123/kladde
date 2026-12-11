@@ -1,5 +1,10 @@
 // Kompaktes, versioniertes JSON-Sync-Format für Kladde-Stiftvektoren (<object data-attachment="kladde-ink.json">).
 // Reines ES-Modul ohne DOM-/Node-Spezifika – läuft identisch im Electron-Renderer und unter Node (--test).
+//
+// Optionales Feld `paper` ({ pattern, color, margin } oder null): Papier-Hintergrund der Seite.
+// Abwärtskompatibel ohne Versionssprung: ältere Leser ignorieren unbekannte Felder, neuere Leser
+// akzeptieren Payloads ohne `paper` (dann fehlt das Feld auch im Ergebnis).
+import { normalizePaper } from '../paper/patterns.js';
 
 export const INK_SYNC_FORMAT = 'kladde-ink';
 export const INK_SYNC_VERSION = 1;
@@ -83,6 +88,7 @@ export function encodeInkPayload(localInk, { updatedAt } = {}) {
     format: INK_SYNC_FORMAT,
     v: INK_SYNC_VERSION,
     ...(Number.isFinite(updatedAt) ? { updatedAt } : {}),
+    ...(localInk && Object.prototype.hasOwnProperty.call(localInk, 'paper') ? { paper: normalizePaper(localInk.paper) } : {}),
     groups,
   };
   const json = JSON.stringify(payload);
@@ -142,6 +148,7 @@ export function decodeInkPayload(input) {
   return {
     groups,
     ...(Number.isFinite(parsed.updatedAt) ? { updatedAt: parsed.updatedAt } : {}),
+    ...(Object.prototype.hasOwnProperty.call(parsed, 'paper') ? { paper: normalizePaper(parsed.paper) } : {}),
   };
 }
 

@@ -515,3 +515,35 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 .kl-code-pre .hljs-strong { font-weight: bold; }
 .kl-code-pre .hljs-addition { color: #22863a; background-color: #f0fff4; }
 .kl-code-pre .hljs-deletion { color: #b31d28; background-color: #ffeef0; }
+
+/* Papier (Linien/Kästchen) – Muster liegt hinter Text und Stift */
+.kl-page { isolation: isolate; }
+.kl-paper { position: absolute; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
+.kl-paper svg { display: block; width: 100%; height: 100%; }
+.papier-box { position: relative; }
+#papier-knopf { display: inline-flex; align-items: center; gap: 2px; padding-inline: 6px; }
+.papier-symbol, .papier-vorschau { display: inline-flex; }
+.papier-symbol .papier-vorschau svg { border: 1px solid var(--linie); border-radius: 3px; background: var(--blatt); }
+.papier-menue {
+  position: absolute; top: calc(100% + 4px); left: 0; width: 300px;
+  display: flex; flex-direction: column; gap: 6px; padding: 8px;
+  background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.18); z-index: 50;
+}
+.papier-menue.versteckt { display: none; }
+.papier-kopf { font-size: 11.5px; font-weight: 600; color: var(--grau); padding: 0 2px; }
+.papier-muster { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.papier-muster button {
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  padding: 5px 2px; min-height: 0; border-radius: 6px; font-size: 10.5px; line-height: 1.15; text-align: center;
+}
+.papier-muster .papier-vorschau svg { border: 1px solid var(--linie); border-radius: 3px; background: #fff; }
+.papier-muster button.aktiv { background: var(--papier-2); color: inherit; box-shadow: inset 0 0 0 1.5px var(--akzent); }
+.papier-trenner { height: 1px; background: var(--linie); margin: 2px 0; }
+.papier-farben { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.papier-farbe { display: flex; align-items: center; gap: 5px; padding: 4px 6px; min-height: 0; border-radius: 6px; font-size: 12px; }
+.papier-farbe.aktiv { background: var(--papier-2); color: inherit; box-shadow: inset 0 0 0 1.5px var(--akzent); }
+.papier-farbpunkt { width: 14px; height: 14px; border-radius: 50%; background: var(--c); border: 1px solid rgba(0,0,0,.15); flex: none; }
+.papier-rand { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 0 2px; }
+.papier-standard-knopf { text-align: left; font-size: 12.5px; padding: 5px 8px; min-height: 0; border: 1px solid var(--linie); border-radius: 6px; }
+.papier-hinweis { font-size: 11px; color: var(--grau); padding: 0 2px; line-height: 1.3; }
