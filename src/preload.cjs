@@ -18,7 +18,7 @@ const makeApi = (call) => ({
   onenote: {
     tree: (o) => call('onenote:tree', o),
     pages: (sectionId, o) => call('onenote:pages', sectionId, o),
-    page: (pageId) => call('onenote:page', pageId),
+    page: (pageId, o) => call('onenote:page', pageId, o),
     patch: (pageId, commands, binaries) => call('onenote:patch', pageId, commands, binaries),
     createPage: (sectionId, title) => call('onenote:createPage', sectionId, title),
     deletePage: (pageId) => call('onenote:deletePage', pageId),
@@ -57,6 +57,22 @@ const makeApi = (call) => ({
     capture: (html, sections, opts) => call('export:capture', html, sections, opts),
     save: (req) => call('export:save', req),
     resource: (resId) => call('export:resource', resId),
+  },
+  sync: {
+    run: (o) => call('sync:run', o),
+    status: () => call('sync:status'),
+    setDirtyPage: (pageId) => call('sync:setDirtyPage', pageId),
+    setFocus: (focus) => call('sync:setFocus', focus),
+    onProgress: (cb) => {
+      const fn = (_e, data) => { if (typeof cb === 'function') cb(data); };
+      ipcRenderer.on('sync:progress', fn);
+      return () => ipcRenderer.removeListener('sync:progress', fn);
+    },
+    onUpdated: (cb) => {
+      const fn = (_e, data) => { if (typeof cb === 'function') cb(data); };
+      ipcRenderer.on('sync:updated', fn);
+      return () => ipcRenderer.removeListener('sync:updated', fn);
+    },
   },
   app: { openExternal: (url) => call('app:openExternal', url), info: () => call('app:info') },
   demo: {
