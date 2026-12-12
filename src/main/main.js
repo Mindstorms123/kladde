@@ -3,6 +3,7 @@ import { app, BrowserWindow, ipcMain, protocol, session, shell, Menu, dialog } f
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getConfig, setConfig } from './config.js';
+import { BUILTIN_CLIENT_ID } from './config-logic.js';
 import * as auth from './auth.js';
 import * as realGraph from './graph.js';
 import * as demo from './demo.js';
@@ -237,7 +238,7 @@ const MIME_BY_EXT = {
 const mimeFromPath = (p) => MIME_BY_EXT[path.extname(p).toLowerCase()] || 'application/octet-stream';
 
 function registerIpc() {
-  ipcMain.handle('config:get', wrap(async () => getConfig()));
+  ipcMain.handle('config:get', wrap(async () => ({ ...getConfig(), builtinClientId: BUILTIN_CLIENT_ID })));
   ipcMain.handle('config:set', wrap(async (patch) => {
     const before = getConfig();
     const next = setConfig(patch);

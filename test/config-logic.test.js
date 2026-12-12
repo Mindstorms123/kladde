@@ -28,3 +28,28 @@ test('applyConfigPatch akzeptiert String-Arrays für closedNotebooks und lehnt a
   const cleared = applyConfigPatch(next, { closedNotebooks: [] });
   assert.deepEqual(cleared.closedNotebooks, []);
 });
+
+test('ohne eigene Client-ID gilt die mitgelieferte Registrierung (nur private Konten)', async () => {
+  const { BUILTIN_CLIENT_ID, BUILTIN_TENANT } = await import('../src/main/config-logic.js');
+  assert.equal(BUILTIN_TENANT, 'consumers');
+  assert.match(BUILTIN_CLIENT_ID, /^[0-9a-f-]{36}$/);
+
+  const fresh = normalizeConfig({});
+  assert.equal(fresh.clientId, BUILTIN_CLIENT_ID);
+  assert.equal(fresh.tenant, 'consumers');
+
+  // Alte config.json mit leerer ID und „common“ → mitgelieferte ID samt ihrem Kontotyp
+  const old = normalizeConfig({ clientId: '', tenant: 'common' });
+  assert.equal(old.clientId, BUILTIN_CLIENT_ID);
+  assert.equal(old.tenant, 'consumers');
+
+  // Eigene ID bleibt mit eigenem Kontotyp erhalten
+  const own = normalizeConfig({ clientId: '11111111-2222-3333-4444-555555555555', tenant: 'organizations' });
+  assert.equal(own.clientId, '11111111-2222-3333-4444-555555555555');
+  assert.equal(own.tenant, 'organizations');
+
+  // Feld im Dialog geleert → zurück zur mitgelieferten Registrierung
+  const back = applyConfigPatch(own, { clientId: '  ', tenant: 'common' });
+  assert.equal(back.clientId, BUILTIN_CLIENT_ID);
+  assert.equal(back.tenant, 'consumers');
+});

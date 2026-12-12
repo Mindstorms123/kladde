@@ -1262,8 +1262,9 @@ window.addEventListener('beforeunload', (e) => {
 // ---------- Konto & Einrichtung ----------
 async function openSetup() {
   const cfg = await k.config.get();
-  $('#client-id').value = cfg.clientId;
-  $('#tenant').value = ['common', 'consumers', 'organizations'].includes(cfg.tenant) ? cfg.tenant : 'common';
+  // Mitgelieferte Registrierung: Feld leer lassen (leer = mitgeliefert, nur private Konten)
+  $('#client-id').value = cfg.clientId === cfg.builtinClientId ? '' : cfg.clientId;
+  $('#tenant').value = ['common', 'consumers', 'organizations'].includes(cfg.tenant) ? cfg.tenant : 'consumers';
   const d = $('#einrichtung');
   d.returnValue = '';
   d.showModal();

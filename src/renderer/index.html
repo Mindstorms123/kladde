@@ -183,18 +183,19 @@
   <dialog id="einrichtung">
     <form method="dialog">
       <h2>Kladde einrichten</h2>
-      <p>Kladde spricht direkt mit Microsoft Graph. Dafür braucht es eine eigene, kostenlose App-Registrierung (einmalig):</p>
+      <p>Kladde bringt eine eigene App-Registrierung mit: Lass das Feld leer und melde dich einfach mit deinem <strong>privaten Microsoft-Konto</strong> an.</p>
+      <p>Schul- oder Arbeitskonten lässt die mitgelieferte Registrierung nicht zu. Dafür eine eigene, kostenlose App-Registrierung anlegen (einmalig) und ihre ID hier eintragen:</p>
       <ol>
         <li>Unter <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade">entra.microsoft.com › App-Registrierungen</a> „Neue Registrierung“ wählen.</li>
-        <li>Name: <code>Kladde</code>. Unterstützte Kontotypen: <em>„Konten in einem beliebigen Organisationsverzeichnis und persönliche Microsoft-Konten“</em>.</li>
+        <li>Name: <code>Kladde</code>. Unterstützte Kontotypen passend wählen, z. B. <em>„Konten in einem beliebigen Organisationsverzeichnis und persönliche Microsoft-Konten“</em>.</li>
         <li>Umleitungs-URI: Plattform <em>„Öffentlicher Client/nativ (mobil und Desktop)“</em>, Adresse <code>http://localhost</code>.</li>
-        <li>Nach dem Anlegen die <em>Anwendungs-ID (Client-ID)</em> kopieren und hier eintragen.</li>
+        <li>Nach dem Anlegen die <em>Anwendungs-ID (Client-ID)</em> kopieren und hier eintragen, „Konten“ passend einstellen.</li>
         <li>Unter „API-Berechtigungen“ sind <code>Notes.ReadWrite</code> und <code>User.Read</code> (delegiert) nötig – die Anmeldung fragt sie automatisch ab.</li>
       </ol>
-      <label>Anwendungs-ID (Client-ID)
-        <input id="client-id" required pattern="[0-9a-fA-F-]{36}" placeholder="00000000-0000-0000-0000-000000000000">
+      <label>Eigene Anwendungs-ID (Client-ID) – leer = mitgelieferte
+        <input id="client-id" pattern="[0-9a-fA-F-]{36}" placeholder="leer lassen für private Microsoft-Konten">
       </label>
-      <label>Konten
+      <label>Konten (nur bei eigener ID)
         <select id="tenant">
           <option value="common">Privat und Schule/Arbeit (common)</option>
           <option value="consumers">Nur privates Microsoft-Konto</option>

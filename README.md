@@ -15,12 +15,18 @@ npm run dist       # AppImage, RPM, DEB nach dist/
 
 Installation je Distribution: [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
-## Einrichtung (einmalig)
+## Anmeldung
+
+Kladde bringt eine eigene App-Registrierung mit: Starten, mit dem **privaten Microsoft-Konto** anmelden, fertig.
+
+Schul- und Arbeitskonten lässt die mitgelieferte Registrierung nicht zu. Dafür einmalig eine eigene anlegen
+und ihre ID unter „Konto › Client-ID ändern“ eintragen:
 
 1. [entra.microsoft.com](https://entra.microsoft.com) › App-Registrierungen › Neue Registrierung, Name „Kladde“,
-   Kontotyp „beliebiges Organisationsverzeichnis und persönliche Microsoft-Konten“.
+   Kontotyp z. B. „beliebiges Organisationsverzeichnis und persönliche Microsoft-Konten“.
 2. Umleitungs-URI: Plattform „Öffentlicher Client/nativ (mobil und Desktop)“, `http://localhost`.
-3. Anwendungs-ID (Client-ID) in Kladde eintragen → Anmeldung im Browser.
+3. Anwendungs-ID (Client-ID) in Kladde eintragen und „Konten“ passend wählen → Anmeldung im Browser.
+   Feld leeren = zurück zur mitgelieferten Registrierung.
 
 Berechtigungen (delegiert): `Notes.ReadWrite`, `User.Read`. Die Anmeldung liegt verschlüsselt im Schlüsselbund (libsecret/KWallet).
 
