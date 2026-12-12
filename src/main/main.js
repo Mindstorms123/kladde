@@ -122,6 +122,20 @@ function createWindow() {
     openExternalThrottled(url);
   });
   win.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  // Ungespeicherte Änderungen: Der Renderer startet beim Schließen ein Speichern und hält das Fenster offen.
+  // Ohne Rückfrage ließe sich das Fenster nie schließen, wenn das Speichern scheitert – daher fragen.
+  win.webContents.on('will-prevent-unload', (e) => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      buttons: ['Abbrechen', 'Ohne Speichern beenden'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'Ungespeicherte Änderungen',
+      message: 'Die offene Seite hat ungespeicherte Änderungen.',
+      detail: 'Kladde versucht gerade zu speichern. „Abbrechen“ lässt das Fenster offen (danach erneut schließen); „Ohne Speichern beenden“ verwirft die Änderungen.',
+    });
+    if (choice === 1) e.preventDefault(); // preventDefault ignoriert hier das beforeunload → Fenster schließt
+  });
   win.webContents.on('context-menu', (_e, params) => {
     const items = [];
     for (const s of params.dictionarySuggestions.slice(0, 5)) {
