@@ -63,6 +63,11 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .status { color: var(--grau); font-size: 13px; min-width: 0; flex: 0 1 auto; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rechts > :not(.status) { flex: none; }
 .status.fehler { color: var(--gefahr); }
+.sync-status { color: var(--grau); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sync-status.versteckt { display: none; }
+.sync-symbol { display: inline-block; }
+#sync.laeuft .sync-symbol { animation: kl-spin 1.2s linear infinite; }
+@keyframes kl-spin { to { transform: rotate(360deg); } }
 #speichern:not(:disabled) { background: var(--akzent); color: #fff; }
 .warteschlange { background: #f3e4b8; border: 1px solid #d1b567; color: #5c4300; font-size: 13px; font-weight: 600; }
 .warteschlange.versteckt { display: none; }
@@ -160,7 +165,21 @@ body.leiste-zu .baum, body.leiste-zu .seiten { visibility: hidden; border: 0; }
 .baum details[open] > summary::before { transform: rotate(90deg); }
 .baum summary:hover, .abschnitt:hover { background: var(--papier-2); }
 .baum .buch > summary { font-weight: 600; }
-.baum .buch > summary .punkt { width: 10px; height: 10px; border-radius: 2px; background: var(--c, var(--tinte-2)); }
+.baum .buch > summary .punkt { width: 10px; height: 10px; border-radius: 2px; background: var(--c, var(--tinte-2)); flex: none; }
+.baum .buch > summary .buch-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.baum .buch > summary .buch-schliessen {
+  opacity: 0; min-height: 0; padding: 0 5px; font-size: 14px; line-height: 1.2;
+  color: var(--grau); border-radius: 4px; flex: none;
+}
+.baum .buch > summary:hover .buch-schliessen,
+.baum .buch > summary:focus-within .buch-schliessen { opacity: 1; }
+.baum .buch > summary .buch-schliessen:hover { color: var(--tinte); background: var(--papier); }
+.notizbuch-oeffnen {
+  display: block; width: 100%; margin-top: 8px; text-align: left;
+  font-size: 12.5px; color: var(--grau); padding: 6px 10px;
+  border-top: 1px solid var(--linie); border-radius: 0 0 6px 6px; min-height: 0;
+}
+.notizbuch-oeffnen:hover { color: var(--tinte); background: var(--papier-2); }
 .baum .inner { padding-left: 14px; }
 .abschnitt { display: block; width: 100%; text-align: left; padding: 5px 8px 5px 26px; border-radius: 6px; min-height: 0; }
 .abschnitt.aktiv { background: var(--tinte); color: var(--blatt); }
@@ -236,7 +255,7 @@ img[data-kl-printout] {
 
 /* Kontextmenü & Zielabschnitt-Dialog */
 .kontext-menue {
-  position: fixed; z-index: 60; min-width: 190px; padding: 4px;
+  position: fixed; z-index: 60; min-width: 190px; max-height: 60vh; overflow-y: auto; padding: 4px;
   background: var(--blatt); border: 1px solid var(--linie); border-radius: 8px;
   box-shadow: 0 10px 28px rgba(0,0,0,.22);
 }

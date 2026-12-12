@@ -11,6 +11,8 @@ import * as store from './store.js';
 import { sanitizeFilename } from './filename.js';
 import { searchIndexEntries, mergeSearchResults } from './search-logic.js';
 import { isModifiedConflict, formatConflictTitle } from './queue-logic.js';
+import { createSyncManager } from './sync.js';
+import { sameModified } from './sync-logic.js';
 import * as htmlEmbed from './html-embed/index.js';
 import { HTML_SCHEME, createThrottle } from './html-embed/logic.js';
 import { renderPdf, printHtml, capturePng, MAX_PDF_PX } from './export/render.js';
@@ -40,6 +42,20 @@ protocol.registerSchemesAsPrivileged([
 
 let win = null;
 
+function sendToRenderer(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+const sync = createSyncManager({
+  graph,
+  store,
+  getConfig,
+  isSignedIn: async () => (demo.enabled ? true : (await auth.status()).signedIn),
+  demoEnabled: demo.enabled,
+  onProgress: (p) => sendToRenderer('sync:progress', p),
+  onUpdated: (u) => sendToRenderer('sync:updated', u),
+});
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1400,
@@ -60,6 +76,9 @@ function createWindow() {
   });
   win.webContents.session.setSpellCheckerLanguages(['de-DE', 'en-US']);
   win.loadFile(path.join(RENDERER, 'index.html'), process.env.KLADDE_STIFT_DIAGNOSE ? { hash: 'stiftdiagnose' } : undefined);
+  win.webContents.once('did-finish-load', () => {
+    if (!demo.enabled && !process.env.KLADDE_SHOT) sync.start();
+  });
   if (process.env.KLADDE_STIFT_DIAGNOSE) {
     win.webContents.on('console-message', (e) => { if (e.message.startsWith('[stift]')) console.log(e.message); });
   }
@@ -187,7 +206,7 @@ function indexPage({ pageId, title, html, sectionId, modified }) {
 async function loadResourceCached(resId) {
   let blob = store.readBlob('res', resId);
   if (!blob) {
-    blob = await graph.resource(resId);
+    blob = await sync.withUserPriority(() => graph.resource(resId));
     store.writeBlob('res', resId, blob);
   }
   return blob;
@@ -212,6 +231,8 @@ function registerIpc() {
       app.relaunch();
       app.exit(0);
     }
+    const reopened = (before.closedNotebooks || []).some((id) => !(next.closedNotebooks || []).includes(id));
+    if (reopened && !demo.enabled) sync.run({ manual: false });
     return next;
   }));
 
@@ -219,9 +240,11 @@ function registerIpc() {
   ipcMain.handle('auth:login', wrap(async () => {
     const acc = await auth.login(win);
     win?.focus();
+    if (!demo.enabled) sync.start();
     return acc;
   }));
   ipcMain.handle('auth:logout', wrap(async () => {
+    sync.stop();
     await auth.logout();
     store.clearAll();
   }));
@@ -232,7 +255,7 @@ function registerIpc() {
       if (cached) return { data: cached.data, cachedAt: cached.at, fromCache: true };
     }
     try {
-      const data = await graph.tree();
+      const data = await sync.withUserPriority(() => graph.tree());
       store.writeJSON('baum', 'baum', { at: Date.now(), data });
       return { data, cachedAt: Date.now(), fromCache: false };
     } catch (e) {
@@ -243,12 +266,13 @@ function registerIpc() {
   }));
 
   ipcMain.handle('onenote:pages', wrap(async (sectionId, { refresh = false } = {}) => {
+    sync.setFocus({ sectionId });
     if (!refresh) {
       const cached = store.readJSON('seitenliste', sectionId);
       if (cached) return { data: overlayQueuedTitles(cached.data), cachedAt: cached.at, fromCache: true };
     }
     try {
-      const data = await graph.pages(sectionId);
+      const data = await sync.withUserPriority(() => graph.pages(sectionId));
       store.writeJSON('seitenliste', sectionId, { at: Date.now(), data });
       return { data: overlayQueuedTitles(data), cachedAt: Date.now(), fromCache: false };
     } catch (e) {
@@ -258,10 +282,11 @@ function registerIpc() {
     }
   }));
 
-  // Seite: immer frisch laden (IDs ändern sich nach Änderungen); Zwischenspeicher nur offline
-  ipcMain.handle('onenote:page', wrap(async (pageId) => {
+  // Seite: sofort aus dem Cache antworten (wenn vorhanden); Aktualisierung per refresh/Sync
+  ipcMain.handle('onenote:page', wrap(async (pageId, { refresh = false, ifModified = false } = {}) => {
     const queued = store.readQueueItem(pageId);
     const cached = store.readJSON('seite', pageId);
+    sync.setFocus({ pageId, sectionId: queued?.sectionId || cached?.sectionId || undefined });
     if (queued) {
       return {
         data: { html: queued.currentHtml, inkml: cached?.data?.inkml || '' },
@@ -275,50 +300,80 @@ function registerIpc() {
         offline: demo.enabled ? demo.isOffline() : false,
       };
     }
-    try {
-      const [data, meta] = await Promise.all([
-        graph.pageContent(pageId),
-        graph.pageMeta(pageId).catch((e) => { if (isOffline(e)) throw e; return null; }),
-      ]);
-      const modified = meta?.modified || '';
-      const sectionId = meta?.sectionId || '';
-      store.writeJSON('seite', pageId, { at: Date.now(), data, modified, sectionId });
-      indexPage({ pageId, title: meta?.title, html: data.html, sectionId, modified });
-      return { data, modified, sectionId, cachedAt: Date.now(), fromCache: false };
-    } catch (e) {
-      if (isOffline(e) && cached) {
-        return {
-          data: cached.data,
-          modified: cached.modified || '',
-          sectionId: cached.sectionId || '',
-          cachedAt: cached.at,
-          fromCache: true,
-          offline: true,
-        };
-      }
-      throw e;
+    if (!refresh && cached) {
+      return {
+        data: cached.data,
+        modified: cached.modified || '',
+        sectionId: cached.sectionId || '',
+        cachedAt: cached.at,
+        fromCache: true,
+      };
     }
+    return sync.withUserPriority(async () => {
+      try {
+        let meta = null;
+        if (ifModified && cached?.modified && typeof cached?.data?.html === 'string') {
+          meta = await graph.pageMeta(pageId).catch((e) => { if (isOffline(e)) throw e; return null; });
+          if (meta && sameModified(cached.modified, meta.modified)) {
+            return {
+              data: cached.data,
+              modified: cached.modified,
+              sectionId: cached.sectionId || meta.sectionId || '',
+              cachedAt: cached.at,
+              fromCache: false,
+              unchanged: true,
+            };
+          }
+        }
+        const [data, fetchedMeta] = await Promise.all([
+          graph.pageContent(pageId),
+          meta ? Promise.resolve(meta) : graph.pageMeta(pageId).catch((e) => { if (isOffline(e)) throw e; return null; }),
+        ]);
+        const modified = fetchedMeta?.modified || '';
+        const sectionId = fetchedMeta?.sectionId || cached?.sectionId || '';
+        store.writeJSON('seite', pageId, { at: Date.now(), data, modified, sectionId });
+        indexPage({ pageId, title: fetchedMeta?.title, html: data.html, sectionId, modified });
+        return { data, modified, sectionId, cachedAt: Date.now(), fromCache: false, unchanged: false };
+      } catch (e) {
+        if (isOffline(e) && cached) {
+          return {
+            data: cached.data,
+            modified: cached.modified || '',
+            sectionId: cached.sectionId || '',
+            cachedAt: cached.at,
+            fromCache: true,
+            offline: true,
+          };
+        }
+        throw e;
+      }
+    });
   }));
 
   ipcMain.handle('onenote:patch', wrap(async (pageId, commands, binaries = []) => {
     if (!Array.isArray(commands) || !commands.length) return null;
-    await graph.patchPage(pageId, commands, binaries);
+    await sync.withUserPriority(() => graph.patchPage(pageId, commands, binaries));
     return null;
   }));
   ipcMain.handle('onenote:createPage', wrap(async (sectionId, title) => {
-    const p = await graph.createPage(sectionId, title);
+    const p = await sync.withUserPriority(() => graph.createPage(sectionId, title));
+    const cachedList = store.readJSON('seitenliste', sectionId);
+    if (cachedList?.data) {
+      store.writeJSON('seitenliste', sectionId, { at: Date.now(), data: [...cachedList.data, p] });
+    }
     indexPage({ pageId: p.id, title: p.title, html: '', sectionId, modified: p.modified });
     return p;
   }));
   ipcMain.handle('onenote:deletePage', wrap(async (pageId) => {
-    await graph.deletePage(pageId);
+    sync.markPageDeleted(pageId);
+    await sync.withUserPriority(() => graph.deletePage(pageId));
     store.removeJSON('seite', pageId);
     store.removeJSON('stift', pageId);
     store.removeQueueItem(pageId);
     store.removeSearchIndex(pageId);
   }));
   ipcMain.handle('onenote:copyPage', wrap(async (pageId, targetSectionId) => {
-    const res = await graph.copyPageToSection(pageId, targetSectionId);
+    const res = await sync.withUserPriority(() => graph.copyPageToSection(pageId, targetSectionId));
     if (res.newPageId) {
       const ink = store.readJSON('stift', pageId);
       if (ink?.groups && Object.keys(ink.groups).length) store.writeJSON('stift', res.newPageId, ink);
@@ -327,8 +382,9 @@ function registerIpc() {
     return res;
   }));
   ipcMain.handle('onenote:movePage', wrap(async (pageId, targetSectionId) => {
+    sync.markPageDeleted(pageId);
     const ink = store.readJSON('stift', pageId);
-    const res = await graph.movePage(pageId, targetSectionId);
+    const res = await sync.withUserPriority(() => graph.movePage(pageId, targetSectionId));
     if (res.newPageId && ink?.groups && Object.keys(ink.groups).length) {
       store.writeJSON('stift', res.newPageId, ink);
     }
@@ -339,11 +395,12 @@ function registerIpc() {
     store.removeJSON('seitenliste', targetSectionId);
     return res;
   }));
-  ipcMain.handle('onenote:createSection', wrap((notebookId, name) => graph.createSection(notebookId, name)));
+  ipcMain.handle('onenote:createSection', wrap((notebookId, name) => sync.withUserPriority(() => graph.createSection(notebookId, name))));
 
   ipcMain.handle('onenote:search', wrap(async (query) => {
     const q = String(query || '').trim();
     if (!q) return { results: [], offline: false };
+    const closed = new Set(getConfig().closedNotebooks || []);
     const secMap = sectionMapFromTree();
     const entries = store.readSearchIndex().map((e) => {
       const info = e.sectionId ? secMap.get(e.sectionId) : null;
@@ -353,10 +410,10 @@ function registerIpc() {
         notebookId: e.notebookId || info?.notebookId || '',
         notebookName: e.notebookName || info?.notebookName || '',
       };
-    });
+    }).filter((e) => !e.notebookId || !closed.has(e.notebookId));
     const local = searchIndexEntries(entries, q);
     try {
-      const onlineRaw = await graph.searchPages(q);
+      const onlineRaw = await sync.withUserPriority(() => graph.searchPages(q));
       const online = onlineRaw.map((r) => {
         const info = r.sectionId ? secMap.get(r.sectionId) : null;
         return {
@@ -365,13 +422,19 @@ function registerIpc() {
           notebookId: r.notebookId || info?.notebookId || '',
           notebookName: r.notebookName || info?.notebookName || '',
         };
-      });
+      }).filter((r) => !r.notebookId || !closed.has(r.notebookId));
       return { results: mergeSearchResults(online, local), offline: false };
     } catch (e) {
       if (isOffline(e)) return { results: local, offline: true };
       throw e;
     }
   }));
+
+  // Hintergrund-Synchronisierung
+  ipcMain.handle('sync:run', wrap(async ({ manual = true } = {}) => sync.run({ manual })));
+  ipcMain.handle('sync:status', wrap(async () => sync.status()));
+  ipcMain.handle('sync:setDirtyPage', wrap(async (pageId) => { sync.setDirtyPage(pageId || null); return null; }));
+  ipcMain.handle('sync:setFocus', wrap(async (focus) => { sync.setFocus(focus || {}); return null; }));
 
   // Offline-Warteschlange
   ipcMain.handle('queue:list', wrap(async () => store.listQueue().map((q) => ({
@@ -394,30 +457,32 @@ function registerIpc() {
   ipcMain.handle('queue:commitPatch', wrap(async (pageId, textCommands = []) => {
     const q = store.readQueueItem(pageId);
     if (!q) return { skipped: true };
-    let remoteMeta = null;
-    try {
-      remoteMeta = await graph.pageMeta(pageId);
-    } catch (e) {
-      if (e?.status === 404) remoteMeta = null;
-      else throw e;
-    }
-    if (isModifiedConflict(q.baseModified, remoteMeta ? remoteMeta.modified : null)) {
-      return { conflict: true, remoteModified: remoteMeta?.modified || null };
-    }
-    const binaries = store.readQueueBinaries(pageId, q.binaryMeta);
-    const commands = [...textCommands, ...(q.inkCommands || [])];
-    if (commands.length) await graph.patchPage(pageId, commands, binaries);
-    store.writeJSON('stift', pageId, q.inkAfter);
-    store.removeQueueItem(pageId);
-    try {
-      const [data, meta] = await Promise.all([graph.pageContent(pageId), graph.pageMeta(pageId)]);
-      store.writeJSON('seite', pageId, { at: Date.now(), data, modified: meta.modified, sectionId: meta.sectionId });
-      indexPage({ pageId, title: meta.title, html: data.html, sectionId: meta.sectionId, modified: meta.modified });
-    } catch {
-      store.removeJSON('seite', pageId);
-      indexPage({ pageId, title: q.title, html: q.currentHtml, sectionId: q.sectionId });
-    }
-    return { conflict: false, synced: true };
+    return sync.withUserPriority(async () => {
+      let remoteMeta = null;
+      try {
+        remoteMeta = await graph.pageMeta(pageId);
+      } catch (e) {
+        if (e?.status === 404) remoteMeta = null;
+        else throw e;
+      }
+      if (isModifiedConflict(q.baseModified, remoteMeta ? remoteMeta.modified : null)) {
+        return { conflict: true, remoteModified: remoteMeta?.modified || null };
+      }
+      const binaries = store.readQueueBinaries(pageId, q.binaryMeta);
+      const commands = [...textCommands, ...(q.inkCommands || [])];
+      if (commands.length) await graph.patchPage(pageId, commands, binaries);
+      store.writeJSON('stift', pageId, q.inkAfter);
+      store.removeQueueItem(pageId);
+      try {
+        const [data, meta] = await Promise.all([graph.pageContent(pageId), graph.pageMeta(pageId)]);
+        store.writeJSON('seite', pageId, { at: Date.now(), data, modified: meta.modified, sectionId: meta.sectionId });
+        indexPage({ pageId, title: meta.title, html: data.html, sectionId: meta.sectionId, modified: meta.modified });
+      } catch {
+        store.removeJSON('seite', pageId);
+        indexPage({ pageId, title: q.title, html: q.currentHtml, sectionId: q.sectionId });
+      }
+      return { conflict: false, synced: true };
+    });
   }));
   ipcMain.handle('queue:commitConflictCopy', wrap(async (pageId, sectionId, copyTitle, copyHtml, binaries = [], inkAfter = { groups: {} }) => {
     const q = store.readQueueItem(pageId);
@@ -432,7 +497,7 @@ function registerIpc() {
         if (used.has(b.name) && !have.has(b.name)) binaries = [...binaries, b];
       }
     }
-    const newPage = await graph.createPageWithContent(targetSection, title, copyHtml, binaries);
+    const newPage = await sync.withUserPriority(() => graph.createPageWithContent(targetSection, title, copyHtml, binaries));
     store.writeJSON('stift', newPage.id, inkAfter);
     store.writeJSON('stift', pageId, q?.baseInk || { groups: {} });
     store.removeQueueItem(pageId);
@@ -583,4 +648,7 @@ app.whenReady().then(() => {
   createWindow();
 });
 
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => {
+  sync.stop();
+  app.quit();
+});

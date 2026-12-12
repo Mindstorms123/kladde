@@ -10,6 +10,7 @@ import { sameLayout } from './seiten/formats.js';
 import { createOutput } from './export/run.js';
 import { PageView, buildConflictCopyPayload } from './page-view.js';
 import { diffHtmlDocuments } from './patch.js';
+import { resolveFreshnessAfterLoad, decideBackgroundRefresh, planSaveBeforePatch } from './save-logic.js';
 
 // Fehler-Codes (code/status) gehen über Electron contextBridge verloren → in der Hauptwelt auspacken
 function unwrapBridge(raw) {
@@ -17,6 +18,7 @@ function unwrapBridge(raw) {
   for (const [ns, fns] of Object.entries(raw)) {
     out[ns] = {};
     for (const [name, fn] of Object.entries(fns)) {
+      if (name.startsWith('on')) { out[ns][name] = fn; continue; }
       out[ns][name] = async (...args) => {
         const r = await fn(...args);
         if (r && r.ok) return r.value;
@@ -47,13 +49,16 @@ const el = (tag, props = {}, ...kids) => {
 
 const state = {
   tree: [],
+  closedNotebooks: new Set(),
   section: null,     // { id, name, notebookId }
   pages: [],
   page: null,        // Metadaten der offenen Seite
+  freshPageId: null, // ID der Seite, deren geladener Stand bestätigt frisch ist
   saving: false,
   offline: false,
   queuedIds: new Set(),
   syncingQueue: false,
+  lastDirtyReported: null,
 };
 
 let draggedPage = null;
@@ -102,10 +107,34 @@ function updateSaveState() {
   $('#speichern').disabled = !dirty || state.saving || view.readOnly;
   const canEdit = !!state.page && !view.readOnly && !state.saving;
   document.querySelectorAll('#medien-werkzeuge button, #text-werkzeuge [data-fmt="code"], #code-menue-knopf').forEach((b) => { b.disabled = !canEdit; });
+  const dirtyId = dirty && state.page ? state.page.id : null;
+  if (dirtyId !== state.lastDirtyReported) {
+    state.lastDirtyReported = dirtyId;
+    k.sync.setDirtyPage(dirtyId).catch(() => {});
+  }
   if (dirty && !state.saving) {
     status('Ungespeicherte Änderungen', { sticky: true });
     scheduleAutosave();
   }
+}
+
+function renderSyncStatus(p) {
+  const elStatus = $('#sync-status');
+  const btn = $('#sync');
+  const running = !!p?.running;
+  btn.classList.toggle('laeuft', running);
+  if (!running) {
+    elStatus.textContent = '';
+    elStatus.title = '';
+    elStatus.classList.add('versteckt');
+    return;
+  }
+  let text = 'Synchronisiere …';
+  if (p.phase === 'content' && p.total > 0) text = `Synchronisiere ${p.done}/${p.total}`;
+  else if (p.phase === 'pages' && p.total > 0) text = `Synchronisiere Abschnitte ${p.done}/${p.total}`;
+  elStatus.textContent = text;
+  elStatus.title = text;
+  elStatus.classList.remove('versteckt');
 }
 
 function updateQueueBadge(count) {
@@ -233,7 +262,7 @@ function chooseTargetSection(titleText, confirmLabel, { excludeSectionId = null 
     ...g.sections.map((s) => secBtn(s, notebookId)),
     ...g.groups.map((x) => renderGroup(x, notebookId)));
 
-  for (const nb of state.tree) {
+  for (const nb of visibleNotebooks()) {
     treeEl.append(
       el('div', { class: 'ziel-buch', text: nb.name }),
       el('div', { class: 'ziel-gruppe' },
@@ -248,6 +277,40 @@ function chooseTargetSection(titleText, confirmLabel, { excludeSectionId = null 
 }
 
 // ---------- Baum ----------
+const visibleNotebooks = () => state.tree.filter((nb) => !state.closedNotebooks.has(nb.id));
+const closedNotebooks = () => state.tree.filter((nb) => state.closedNotebooks.has(nb.id));
+
+async function closeNotebook(nb) {
+  if (state.section?.notebookId === nb.id) {
+    if (!(await leavePage())) return;
+    state.section = null;
+    state.pages = [];
+    state.page = null;
+    state.freshPageId = null;
+    view.clear();
+    updateSaveState();
+    renderPages();
+    paperMenu.refresh();
+    sheetMenu.refresh();
+  }
+  state.closedNotebooks.add(nb.id);
+  await k.config.set({ closedNotebooks: [...state.closedNotebooks] });
+  renderTree();
+  status(`Notizbuch „${nb.name}“ geschlossen`);
+}
+
+async function reopenNotebook(nbId) {
+  state.closedNotebooks.delete(nbId);
+  await k.config.set({ closedNotebooks: [...state.closedNotebooks] });
+  renderTree();
+}
+
+async function reopenAllNotebooks() {
+  state.closedNotebooks.clear();
+  await k.config.set({ closedNotebooks: [] });
+  renderTree();
+}
+
 function findSectionInTree(sectionId) {
   const walk = (node, nb) => {
     for (const s of node.sections || []) {
@@ -259,7 +322,7 @@ function findSectionInTree(sectionId) {
     }
     return null;
   };
-  for (const nb of state.tree) {
+  for (const nb of visibleNotebooks()) {
     const hit = walk(nb, nb);
     if (hit) return hit;
   }
@@ -268,11 +331,16 @@ function findSectionInTree(sectionId) {
 
 function renderTree() {
   const nav = $('#baum');
+  const prevOpen = new Set(
+    [...nav.querySelectorAll('details.buch[open]')].map((d) => d.dataset.notebookId).filter(Boolean),
+  );
   nav.replaceChildren();
   if (!state.tree.length) {
     nav.append(el('div', { class: 'hinweis', text: 'Keine Notizbücher gefunden.' }));
     return;
   }
+  const visible = visibleNotebooks();
+  const closed = closedNotebooks();
   const sectionBtn = (s, notebookId) => el('button', {
     class: `abschnitt${state.section?.id === s.id ? ' aktiv' : ''}`,
     text: s.name,
@@ -299,25 +367,72 @@ function renderTree() {
     el('div', { class: 'inner' },
       ...g.sections.map((s) => sectionBtn(s, notebookId)),
       ...g.groups.map((x) => group(x, notebookId))));
-  for (const nb of state.tree) {
-    const open = state.section?.notebookId === nb.id || state.tree.length === 1;
-    const d = el('details', { class: 'buch' },
-      el('summary', { title: nb.shared ? `${nb.name} (geteilt)` : nb.name },
-        el('span', { class: 'punkt', style: nb.color ? `--c:${nb.color}` : '' }), nb.name),
-      el('div', { class: 'inner' },
-        ...nb.sections.map((s) => sectionBtn(s, nb.id)),
-        ...nb.groups.map((g) => group(g, nb.id))));
-    if (open) d.open = true;
-    nav.append(d);
+
+  if (!visible.length) {
+    nav.append(el('div', { class: 'hinweis', text: 'Alle Notizbücher geschlossen.' }));
+  } else {
+    for (const nb of visible) {
+      const open = prevOpen.has(nb.id) || state.section?.notebookId === nb.id || visible.length === 1;
+      const closeBtn = el('button', {
+        type: 'button',
+        class: 'buch-schliessen',
+        title: 'Notizbuch schließen',
+        'aria-label': `${nb.name} schließen`,
+        text: '×',
+        onclick: (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          closeNotebook(nb);
+        },
+      });
+      const summary = el('summary', {
+        title: nb.shared ? `${nb.name} (geteilt)` : nb.name,
+        oncontextmenu: (e) => {
+          e.preventDefault();
+          openContextMenu(e.clientX, e.clientY, [
+            { label: 'Notizbuch schließen', click: () => closeNotebook(nb) },
+          ]);
+        },
+      },
+      el('span', { class: 'punkt', style: nb.color ? `--c:${nb.color}` : '' }),
+      el('span', { class: 'buch-name', text: nb.name }),
+      closeBtn);
+      const d = el('details', { class: 'buch', 'data-notebook-id': nb.id },
+        summary,
+        el('div', { class: 'inner' },
+          ...nb.sections.map((s) => sectionBtn(s, nb.id)),
+          ...nb.groups.map((g) => group(g, nb.id))));
+      if (open) d.open = true;
+      nav.append(d);
+    }
+  }
+
+  if (closed.length) {
+    const openBtn = el('button', {
+      type: 'button',
+      class: 'notizbuch-oeffnen',
+      text: 'Notizbuch öffnen …',
+      onclick: (e) => {
+        e.stopPropagation();
+        const r = openBtn.getBoundingClientRect();
+        const items = closed.map((nb) => ({ label: nb.name, click: () => reopenNotebook(nb.id) }));
+        if (closed.length > 1) {
+          items.push({ separator: true }, { label: 'Alle öffnen', click: () => reopenAllNotebooks() });
+        }
+        openContextMenu(r.left, r.bottom + 4, items);
+      },
+    });
+    nav.append(openBtn);
   }
 }
 
 async function loadTree(refresh = false) {
   try {
+    const prevJson = JSON.stringify(state.tree);
     const r = await k.onenote.tree({ refresh });
     state.tree = r.data;
     state.offline = !!r.offline;
-    renderTree();
+    if (!refresh || JSON.stringify(r.data) !== prevJson) renderTree();
     renderPages();
     if (r.fromCache && !refresh && !r.offline) loadTree(true); // im Hintergrund auffrischen
     else if (r.offline) status('Offline – zeige gespeicherte Daten', { error: true, sticky: true });
@@ -364,8 +479,10 @@ async function openSection(section, refresh = false) {
   if (!(await leavePage())) return;
   state.section = section;
   state.page = null;
+  state.freshPageId = null;
   view.clear();
   updateSaveState();
+  k.sync.setFocus({ notebookId: section.notebookId || null, sectionId: section.id, pageId: null }).catch(() => {});
   document.querySelectorAll('.abschnitt').forEach((b) => b.classList.toggle('aktiv', b.dataset.id === section.id));
   $('#seiten').replaceChildren(el('li', { class: 'hinweis', text: 'Lade …' }));
   try {
@@ -377,9 +494,12 @@ async function openSection(section, refresh = false) {
     if (r.fromCache && !refresh && !r.offline) {
       k.onenote.pages(section.id, { refresh: true }).then((r2) => {
         if (state.section?.id !== section.id) return;
-        state.pages = r2.data;
+        const wasOffline = state.offline;
         state.offline = !!r2.offline;
-        renderPages();
+        if (JSON.stringify(r2.data) !== JSON.stringify(state.pages) || wasOffline !== state.offline) {
+          state.pages = r2.data;
+          renderPages();
+        }
       }).catch(() => {});
     }
   } catch (e) { fehler(e, 'Seiten laden'); }
@@ -387,15 +507,16 @@ async function openSection(section, refresh = false) {
 
 // ---------- Seite ----------
 let openToken = 0;
-async function openPage(p, { keepScroll = false, quiet = false } = {}) {
+async function openPage(p, { keepScroll = false, quiet = false, refresh = false, fromSyncUpdate = false, confirmedFresh = false } = {}) {
   if (state.page?.id !== p.id && !(await leavePage())) return;
   const token = ++openToken;
   const scroll = keepScroll ? { x: $('#blatt').scrollLeft, y: $('#blatt').scrollTop } : null;
+  if (state.page?.id !== p.id || refresh) state.freshPageId = null;
   state.page = p;
   renderPages();
   if (!quiet) status('Lade Seite …', { sticky: true });
   try {
-    const [r, localInk] = await Promise.all([k.onenote.page(p.id), k.ink.load(p.id).catch(() => ({ groups: {} }))]);
+    const [r, localInk] = await Promise.all([k.onenote.page(p.id, { refresh }), k.ink.load(p.id).catch(() => ({ groups: {} }))]);
     if (token !== openToken) return;
     // Strichdaten aus dem Seitenanhang kladde-ink.json (z. B. von einem anderen Gerät) haben Vorrang vor dem
     // lokalen Zwischenspeicher – außer bei offline vorgemerkten Änderungen
@@ -429,6 +550,40 @@ async function openPage(p, { keepScroll = false, quiet = false } = {}) {
     updateSaveState();
     paperMenu.refresh();
     sheetMenu.refresh();
+
+    const loadState = resolveFreshnessAfterLoad({
+      pageId: p.id,
+      response: r,
+      confirmedFresh: refresh || confirmedFresh,
+    });
+    state.freshPageId = loadState.freshPageId;
+
+    if (loadState.checkInBackground && !fromSyncUpdate) {
+      k.onenote.page(p.id, { refresh: true, ifModified: true }).then((r2) => {
+        if (token !== openToken || state.page?.id !== p.id) return;
+        const decision = decideBackgroundRefresh({
+          response: r2,
+          baseModified: view.baseModified,
+          isDirty: view.isDirty(),
+          isSaving: state.saving,
+        });
+        if (decision.action === 'offline') {
+          state.offline = true;
+          renderPages();
+          return;
+        }
+        if (decision.action === 'confirm') {
+          state.freshPageId = p.id;
+          return;
+        }
+        if (decision.action === 'reload') {
+          const caret = view.caretState();
+          openPage(p, { keepScroll: true, quiet: true, fromSyncUpdate: true, confirmedFresh: true }).then(() => {
+            if (token === openToken && state.page?.id === p.id) view.restoreCaret(caret);
+          }).catch(() => {});
+        }
+      }).catch(() => {});
+    }
   } catch (e) { fehler(e, 'Seite laden'); }
 }
 
@@ -481,10 +636,27 @@ async function save() {
   let res;
   try {
     res = await view.buildSave();
-    if (state.offline || !navigator.onLine) {
+    const plan = await planSaveBeforePatch({
+      pageId: page.id,
+      freshPageId: state.freshPageId,
+      baseModified: res.baseModified,
+      isOffline: state.offline,
+      isNavigatorOnline: navigator.onLine,
+      verifyFresh: (id) => k.onenote.page(id, { refresh: true, ifModified: true }),
+    });
+    if (plan.action === 'offline') {
+      state.offline = true;
       await enqueueOfflineSave(page, res);
       return true;
     }
+    if (plan.action === 'conflict') {
+      await enqueueOfflineSave(page, res);
+      state.saving = false;
+      view.saving = false;
+      await syncQueue();
+      return true;
+    }
+    state.freshPageId = plan.freshPageId;
     if (res.commands.length) await k.onenote.patch(page.id, res.commands, res.binaries);
     await k.ink.save(page.id, res.inkAfter);
     const newTitle = view.titleInput.value.trim();
@@ -499,7 +671,7 @@ async function save() {
         const caret = view.caretState();
         state.saving = false;
         view.saving = false;
-        await openPage(page, { keepScroll: true, quiet: true });
+        await openPage(page, { keepScroll: true, quiet: true, refresh: true });
         view.restoreCaret(caret);
       } else {
         view.applyInkSaved(res.inkAfter, res.savedIds);
@@ -573,7 +745,7 @@ async function syncQueue() {
         }
         if (state.page?.id === item.pageId) {
           const freshMeta = state.pages.find((p) => p.id === item.pageId) || state.page;
-          await openPage(freshMeta, { quiet: true });
+          await openPage(freshMeta, { quiet: true, refresh: true });
         }
       } else if (res?.synced) {
         syncedCount++;
@@ -584,7 +756,7 @@ async function syncQueue() {
         }
         if (state.page?.id === item.pageId) {
           const caret = view.caretState();
-          await openPage(state.page, { keepScroll: true, quiet: true });
+          await openPage(state.page, { keepScroll: true, quiet: true, refresh: true });
           view.restoreCaret(caret);
         }
       }
@@ -629,7 +801,7 @@ async function deletePage(p) {
     await k.onenote.deletePage(p.id);
     state.pages = state.pages.filter((x) => x.id !== p.id);
     state.queuedIds.delete(p.id);
-    if (state.page?.id === p.id) { state.page = null; view.clear(); updateSaveState(); paperMenu.refresh(); sheetMenu.refresh(); }
+    if (state.page?.id === p.id) { state.page = null; state.freshPageId = null; view.clear(); updateSaveState(); paperMenu.refresh(); sheetMenu.refresh(); }
     renderPages();
     status('Seite gelöscht');
   } catch (e) { fehler(e, 'Löschen'); }
@@ -656,7 +828,7 @@ async function performMoveOrCopy(p, target, mode) {
       await k.onenote.movePage(p.id, target.id);
       state.pages = state.pages.filter((x) => x.id !== p.id);
       state.queuedIds.delete(p.id);
-      if (state.page?.id === p.id) { state.page = null; view.clear(); }
+      if (state.page?.id === p.id) { state.page = null; state.freshPageId = null; view.clear(); }
       renderPages();
       status(`Seite nach „${target.name}“ verschoben`);
     } else {
@@ -1018,7 +1190,8 @@ $('#sync').addEventListener('click', async () => {
   await syncQueue();
   await loadTree(true);
   if (state.section) await openSection(state.section, true);
-  if (state.page) await openPage(state.page);
+  if (state.page) await openPage(state.page, { refresh: true });
+  k.sync.run({ manual: true }).catch(() => {});
 });
 $('#neue-seite').addEventListener('click', () => newPage());
 $('#seiten-filter').addEventListener('input', () => renderPages());
@@ -1073,6 +1246,7 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('online', () => {
   state.offline = false;
   syncQueue();
+  k.sync.run({ manual: false }).catch(() => {});
 });
 setInterval(() => {
   if (state.queuedIds.size > 0) syncQueue();
@@ -1132,8 +1306,9 @@ async function openAccount() {
     if (d.returnValue === 'abmelden') {
       if (!(await leavePage())) return;
       await k.auth.logout();
-      Object.assign(state, { tree: [], section: null, pages: [], page: null, queuedIds: new Set() });
+      Object.assign(state, { tree: [], section: null, pages: [], page: null, freshPageId: null, queuedIds: new Set(), lastDirtyReported: null });
       updateQueueBadge(0);
+      renderSyncStatus({ running: false });
       view.clear();
       renderTree();
       renderPages();
@@ -1146,8 +1321,36 @@ async function openAccount() {
 (async function start() {
   view.autoPen = localStorage.getItem('autoPen') !== '0';
   showMode('text');
+  k.sync.onProgress((p) => renderSyncStatus(p));
+  k.sync.onUpdated((u) => {
+    if (!u) return;
+    if (u.kind === 'tree') {
+      if (JSON.stringify(state.tree) !== JSON.stringify(u.data)) {
+        state.tree = u.data;
+        renderTree();
+      }
+      return;
+    }
+    if (u.kind === 'pages' && state.section?.id === u.sectionId) {
+      if (JSON.stringify(state.pages) !== JSON.stringify(u.data)) {
+        state.pages = u.data;
+        renderPages();
+      }
+      return;
+    }
+    if (u.kind === 'page' && state.page?.id === u.pageId) {
+      if (!view.isDirty() && !state.saving && !state.queuedIds.has(u.pageId)) {
+        const caret = view.caretState();
+        openPage(state.page, { keepScroll: true, quiet: true, fromSyncUpdate: true }).then(() => {
+          if (state.page?.id === u.pageId) view.restoreCaret(caret);
+        }).catch(() => {});
+      }
+    }
+  });
+  k.sync.status().then(renderSyncStatus).catch(() => {});
   const cfg = await k.config.get();
   autosaveSeconds = cfg.autosaveSeconds;
+  state.closedNotebooks = new Set(cfg.closedNotebooks || []);
   const st = await k.auth.status();
   if (!st.configured) { renderTree(); openSetup(); return; }
   if (!st.signedIn) { renderTree(); openAccount(); return; }
