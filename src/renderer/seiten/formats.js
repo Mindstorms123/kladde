@@ -1,9 +1,9 @@
 // Seitenmodus: DIN-Formate, Blätter und Aufteilung – reines ES-Modul ohne DOM, in Node testbar.
 //
 // Koordinatenmodell: OneNote kennt nur eine endlose Seite mit absoluten CSS-Pixeln (96 dpi). Kladde legt im
-// Seitenmodus die Blätter lückenlos untereinander auf diese Fläche: Blatt i belegt y ∈ [i·H, (i+1)·H) und
-// x ∈ [0, W). Es gibt keine versteckten Verschiebungen – Text, Bilder, Tinte und Speichern arbeiten weiter
-// in Seitenkoordinaten; die Trennung der Blätter ist nur eine Linie über dem Hintergrund.
+// Seitenmodus ohne PDF-Ausdrucke die Blätter lückenlos untereinander auf diese Fläche (y ∈ [i·H, (i+1)·H)).
+// Bei Seiten mit PDF-Ausdrucken (pdf-sheets.js) bildet jedes Blatt einen eigenen transformierten Ausschnitt.
+import { planPdfSheets } from './pdf-sheets.js';
 
 /** CSS-Pixel je Millimeter (96 dpi, wie OneNote-HTML) */
 export const PX_PER_MM = 96 / 25.4;
@@ -154,9 +154,54 @@ export function planOutput(mode, opts = {}) {
     const l = normalizeLayout(opts.layout);
     if (!l) return planOutput('tiles', opts);
     const mm = sheetSizeMm(l.format, l.orientation);
-    const rects = sheetRects(l, opts.sheetCount ?? l.sheets);
     const pw = mm.width * PX_PER_MM;
     const ph = mm.height * PX_PER_MM;
+    if (opts.blocks?.length) {
+      const pdfPlan = planPdfSheets({
+        layout: l,
+        blocks: opts.blocks,
+        strokes: opts.strokes || [],
+        hasPdfAttachment: !!opts.hasPdfAttachment,
+        sheetCount: opts.sheetCount ?? l.sheets,
+      });
+      if (pdfPlan.isPdfMode) {
+        const fitRatio = Math.min(pw / pdfPlan.width, ph / pdfPlan.height);
+        return {
+          mode,
+          isPdfMode: true,
+          pages: pdfPlan.sheets.map((s) => {
+            const outScale = s.kind === 'pdf' && s.pdfRect
+              ? Math.min(pw / s.pdfRect.width, ph / s.pdfRect.height)
+              : s.scale * fitRatio;
+            const outOffsetX = s.kind === 'pdf' && s.pdfRect
+              ? (pw - s.pdfRect.width * outScale) / 2
+              : s.offsetX * fitRatio;
+            const outOffsetY = s.kind === 'pdf' && s.pdfRect
+              ? (ph - s.pdfRect.height * outScale) / 2
+              : s.offsetY * fitRatio;
+            return {
+              x: s.dx,
+              y: s.dy,
+              width: pw / outScale,
+              height: ph / outScale,
+              scale: outScale,
+              offsetX: outOffsetX,
+              offsetY: outOffsetY,
+              pageWidthMm: mm.width,
+              pageHeightMm: mm.height,
+              pageWidthPx: pw,
+              pageHeightPx: ph,
+              format: l.format,
+              orientation: l.orientation,
+              sheetKind: s.kind,
+              blockIndices: s.blockIndices,
+              strokeIndices: s.strokeIndices,
+            };
+          }),
+        };
+      }
+    }
+    const rects = sheetRects(l, opts.sheetCount ?? l.sheets);
     return {
       mode,
       pages: rects.map((r) => ({

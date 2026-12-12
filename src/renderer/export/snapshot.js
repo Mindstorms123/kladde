@@ -1,9 +1,9 @@
 // Schnappschuss der offenen Seite für Drucken/Exportieren: jeder sichtbare Container mit seiner
 // tatsächlichen Lage (Seitenkoordinaten, gemessen im DOM), gesäubertes HTML ohne Kladde-Bedienelemente,
 // Tintenstriche (OneNote-InkML + Kladde-Vektoren), Papier und Seitenmodus.
-import { escapeHtml } from './document.js';
+import { escapeHtml, strokeBox } from './document.js';
 import { contentExtent } from '../seiten/formats.js';
-import { strokeBox } from './document.js';
+import { detectPdfPrintouts } from '../seiten/pdf-sheets.js';
 
 const KEEP_CLASSES = new Set(['kl-mediabox', 'kl-bg']);
 const HTML_PREVIEW_PREFIX = 'kl-htmlimg-';
@@ -82,6 +82,29 @@ async function inlineImages(root, cache, api, { resources = false } = {}) {
   }
 }
 
+function isPdfAttachmentOnlyEl(el) {
+  const clone = cleanClone(el);
+  if (clone.querySelector('img, table, svg')) return false;
+  const pdfChips = [...clone.querySelectorAll('.kx-anhang')].filter((s) => /\.pdf$/i.test(s.textContent || ''));
+  if (!pdfChips.length) return false;
+  for (const s of pdfChips) s.remove();
+  return !clone.textContent.trim();
+}
+
+function hasOtherVisibleContent(container, pdfImg) {
+  const clone = cleanClone(container);
+  for (const img of clone.querySelectorAll('img')) {
+    if (img.getAttribute('src') === pdfImg.getAttribute('src') && img.getAttribute('alt') === pdfImg.getAttribute('alt')) {
+      img.remove();
+      break;
+    }
+  }
+  for (const s of [...clone.querySelectorAll('.kx-anhang')]) {
+    if (/\.pdf$/i.test(s.textContent || '')) s.remove();
+  }
+  return !!clone.textContent.trim() || !!clone.querySelector('img, table, svg');
+}
+
 /**
  * @param view PageView
  * @param opts { inline: Bilder als data:-URLs einbetten (braucht api = window.kladde-Brücke) }
@@ -89,44 +112,97 @@ async function inlineImages(root, cache, api, { resources = false } = {}) {
 export async function captureSnapshot(view, { inline = false, api = null } = {}) {
   const page = view.page;
   if (!page) throw new Error('Keine Seite geöffnet');
-  const pr = page.getBoundingClientRect();
-  const rel = (el) => {
-    const r = el.getBoundingClientRect();
-    return { left: r.left - pr.left, top: r.top - pr.top, width: r.width, height: r.height };
-  };
   const cache = new Map();
   const blocks = [];
+  let title = '';
+  let hasPdfAttachment = false;
 
-  // Titel und Datum wie in Kladde
-  const titleBox = view.titleInput?.parentElement;
-  const title = view.titleInput?.value.trim() || '';
-  if (titleBox) {
-    const r = rel(titleBox);
-    const date = titleBox.querySelector('.kl-date')?.textContent || '';
-    blocks.push({ ...r, html: `<div class="kx-titel">${escapeHtml(title)}</div>${date ? `<div class="kx-datum">${escapeHtml(date)}</div>` : ''}`, bg: false, kind: 'title' });
-  }
+  view.seiten?.suspendMapping?.(true);
+  try {
+    const pr = page.getBoundingClientRect();
+    const rel = (el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left - pr.left, top: r.top - pr.top, width: r.width, height: r.height };
+    };
 
-  for (const el of view.contentEl?.children || []) {
-    if (el.nodeType !== 1 || el.hasAttribute('data-kladde-ui') || el.hasAttribute('data-kl-hidden') || el.classList.contains('kl-inkdata')) continue;
-    const r = rel(el);
-    if (!r.width || !r.height) continue;
-    const clone = cleanClone(el);
-    if (!clone.textContent.trim() && !clone.querySelector('img, table, svg')) continue;
-    await inlineImages(clone, cache, api, { resources: inline });
-    // Lage übernimmt der äußere Block; eigene Positionierung entfernen
-    clone.style.position = 'static';
-    clone.style.left = clone.style.top = '';
-    clone.style.margin = '0';
-    clone.style.width = `${Math.ceil(r.width)}px`;
-    clone.style.maxWidth = 'none';
-    const isBg = el.classList.contains('kl-bg');
-    const cls = [el.classList.contains('kl-mediabox') ? 'kl-mediabox' : '', isBg ? 'kl-bg' : ''].filter(Boolean).join(' ');
-    blocks.push({ ...r, html: clone.outerHTML, bg: isBg, cls, kind: el.tagName === 'IMG' ? 'image' : 'block' });
+    // Titel und Datum wie in Kladde
+    const titleBox = view.titleInput?.parentElement;
+    title = view.titleInput?.value.trim() || '';
+    if (titleBox) {
+      const r = rel(titleBox);
+      const date = titleBox.querySelector('.kl-date')?.textContent || '';
+      blocks.push({ ...r, html: `<div class="kx-titel">${escapeHtml(title)}</div>${date ? `<div class="kx-datum">${escapeHtml(date)}</div>` : ''}`, bg: false, kind: 'title' });
+    }
+
+    hasPdfAttachment = !!view.contentEl?.querySelector('object[type="application/pdf"], object[data-attachment$=".pdf" i]');
+    const imgDescs = [];
+    for (const img of view.contentEl?.querySelectorAll('img') || []) {
+      if (img.closest('[data-kladde-ui], [data-kl-hidden], .kl-inkdata')) continue;
+      const r = rel(img);
+      if (!r.width || !r.height) continue;
+      imgDescs.push({
+        imgEl: img,
+        ...r,
+        alt: img.getAttribute('alt') || '',
+        isPrintout: img.hasAttribute('data-kl-printout'),
+        isInkReplaced: img.classList.contains('kl-ink-replaced'),
+        isHtmlPreview: (img.getAttribute('data-id') || '').startsWith(HTML_PREVIEW_PREFIX),
+      });
+    }
+    const pdfImgSet = new Set(detectPdfPrintouts(imgDescs, { hasPdfAttachment }).map((d) => d.imgEl));
+
+    const pushBlock = async (el, { bg = false, cls = '', kind = 'block', pdfRect = null, isPdfAttachmentOnly = false } = {}) => {
+      const r = rel(el);
+      if (!r.width || !r.height) return;
+      const clone = cleanClone(el);
+      if (!clone.textContent.trim() && !clone.querySelector('img, table, svg')) return;
+      await inlineImages(clone, cache, api, { resources: inline });
+      clone.style.position = 'static';
+      clone.style.left = clone.style.top = '';
+      clone.style.margin = '0';
+      clone.style.width = `${Math.ceil(r.width)}px`;
+      clone.style.maxWidth = 'none';
+      blocks.push({ ...r, html: clone.outerHTML, bg, cls, kind, pdfRect, isPdfAttachmentOnly });
+    };
+
+    for (const el of view.contentEl?.children || []) {
+      if (el.nodeType !== 1 || el.hasAttribute('data-kladde-ui') || el.hasAttribute('data-kl-hidden') || el.classList.contains('kl-inkdata')) continue;
+      const isBg = el.classList.contains('kl-bg');
+      const cls = [el.classList.contains('kl-mediabox') ? 'kl-mediabox' : '', isBg ? 'kl-bg' : ''].filter(Boolean).join(' ');
+
+      if (el.tagName === 'IMG') {
+        const isPdf = pdfImgSet.has(el);
+        await pushBlock(el, { bg: isBg, cls, kind: isPdf ? 'pdf' : 'image', pdfRect: isPdf ? rel(el) : null });
+        continue;
+      }
+
+      const innerPdfs = el.tagName === 'DIV' ? [...el.querySelectorAll('img')].filter((i) => pdfImgSet.has(i)) : [];
+      if (innerPdfs.length === 1 && !hasOtherVisibleContent(el, innerPdfs[0])) {
+        await pushBlock(el, { bg: isBg, cls, kind: 'pdf', pdfRect: rel(innerPdfs[0]) });
+      } else if (innerPdfs.length >= 1) {
+        // Container mit mehreren PDF-Seiten oder gemischtem Text/PDF in einzelne Blöcke zerlegen
+        for (const child of [...el.children]) {
+          if (child.nodeType !== 1 || child.hasAttribute('data-kladde-ui') || child.hasAttribute('data-kl-hidden')) continue;
+          const childPdfs = child.tagName === 'IMG'
+            ? (pdfImgSet.has(child) ? [child] : [])
+            : [...child.querySelectorAll('img')].filter((i) => pdfImgSet.has(i));
+          if (childPdfs.length === 1) {
+            await pushBlock(child, { bg: isBg, cls, kind: 'pdf', pdfRect: rel(childPdfs[0]) });
+          } else {
+            await pushBlock(child, { bg: isBg, cls, kind: 'block', isPdfAttachmentOnly: isPdfAttachmentOnlyEl(child) });
+          }
+        }
+      } else {
+        await pushBlock(el, { bg: isBg, cls, kind: 'block', isPdfAttachmentOnly: isPdfAttachmentOnlyEl(el) });
+      }
+    }
+  } finally {
+    view.seiten?.suspendMapping?.(false);
   }
 
   const strokes = [
-    ...(view.baseInk?.getStrokes?.() || []),
-    ...(view.editInk?.getStrokes?.() || []),
+    ...(view.getPageBaseStrokes?.() ?? view.baseInk?.getStrokes?.() ?? []),
+    ...(view.getPageEditStrokes?.() ?? view.editInk?.getStrokes?.() ?? []),
   ].filter((s) => s?.points?.length).map((s) => ({
     id: s.id, kind: s.kind, color: s.color, width: s.width, opacity: s.opacity,
     points: s.points.map((p) => ({ x: p.x, y: p.y, p: p.p })),
@@ -142,6 +218,7 @@ export async function captureSnapshot(view, { inline = false, api = null } = {})
     paper: view.paper || null,
     layout,
     sheetCount: layout ? view.seiten.sheetCount() : 0,
+    hasPdfAttachment,
     extent,
   };
 }

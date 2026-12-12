@@ -45,7 +45,13 @@ const baseName = (title) => (String(title || '').trim() || 'Kladde-Seite').repla
  */
 export function planFor(snap, o, { maxPx = Infinity } = {}) {
   if (o.split === 'sheets' && normalizeLayout(snap.layout)) {
-    return planOutput('sheets', { layout: snap.layout, sheetCount: snap.sheetCount || undefined });
+    return planOutput('sheets', {
+      layout: snap.layout,
+      sheetCount: snap.sheetCount || undefined,
+      blocks: snap.blocks,
+      strokes: snap.strokes,
+      hasPdfAttachment: snap.hasPdfAttachment,
+    });
   }
   if (o.split === 'single') return planOutput('single', { extent: snap.extent, maxPx, format: o.format, orientation: o.orientation });
   return planOutput('tiles', { extent: snap.extent, format: o.format, orientation: o.orientation, fitWidth: o.fitWidth });
@@ -203,7 +209,9 @@ export function createOutput({ view, api, status, onError }) {
   }
 
   async function doXopp(snap, plan, o, title) {
-    const strokesFor = (p) => snap.strokes.filter((s) => intersects(strokeBox(s), p));
+    const strokesFor = (p) => (Array.isArray(p.strokeIndices)
+      ? p.strokeIndices.map((idx) => snap.strokes[idx]).filter(Boolean)
+      : snap.strokes.filter((s) => intersects(strokeBox(s), p)));
     let pages;
     const files = [];
     if (o.xopp !== 'embed') {
@@ -217,7 +225,7 @@ export function createOutput({ view, api, status, onError }) {
           height: mb.height,
           background: { type: 'pdf', domain: 'attach', filename: 'bg.pdf', pageno: i + 1 },
           strokes: strokesFor(p),
-          transform: { dx: p.x, dy: p.y, scale: p.scale, ptPerPx: mb.width / p.pageWidthPx },
+          transform: { dx: p.x, dy: p.y, scale: p.scale, offsetX: p.offsetX || 0, offsetY: p.offsetY || 0, ptPerPx: mb.width / p.pageWidthPx },
         };
       });
       files.push({ pattern: '{path}.bg.pdf', data });
@@ -236,12 +244,17 @@ export function createOutput({ view, api, status, onError }) {
         const canvas = await stitch(shot);
         if (canvas) {
           const rect = { x: p.x, y: p.y, width: p.width, height: p.height };
-          for (const b of snap.blocks.filter((x) => intersects(x, rect))) {
+          const pageBlocks = Array.isArray(p.blockIndices)
+            ? p.blockIndices.map((idx) => snap.blocks[idx]).filter(Boolean)
+            : snap.blocks.filter((x) => intersects(x, rect));
+          for (const b of pageBlocks) {
             // Block in Abschnittskoordinaten (CSS-px), auf den Abschnitt beschnitten
-            const x0 = Math.max(0, (b.left - p.x) * p.scale);
-            const y0 = Math.max(0, (b.top - p.y) * p.scale);
-            const x1 = Math.min(sec.width, (b.left + b.width - p.x) * p.scale);
-            const y1 = Math.min(sec.height, (b.top + b.height - p.y) * p.scale);
+            const ox = p.offsetX || 0;
+            const oy = p.offsetY || 0;
+            const x0 = Math.max(0, (b.left - p.x) * p.scale + ox);
+            const y0 = Math.max(0, (b.top - p.y) * p.scale + oy);
+            const x1 = Math.min(sec.width, (b.left + b.width - p.x) * p.scale + ox);
+            const y1 = Math.min(sec.height, (b.top + b.height - p.y) * p.scale + oy);
             if (x1 - x0 < 1 || y1 - y0 < 1) continue;
             const sx = Math.floor(x0 * k);
             const sy = Math.floor(y0 * k);
@@ -264,10 +277,10 @@ export function createOutput({ view, api, status, onError }) {
         pages.push({
           width: sec.width * PT_PER_PX,
           height: sec.height * PT_PER_PX,
-          background: { type: 'solid', color: '#ffffffff', style: o.paper ? paperToXoppStyle(snap.paper) : 'plain' },
+          background: { type: 'solid', color: '#ffffffff', style: o.paper && p.sheetKind !== 'pdf' ? paperToXoppStyle(snap.paper) : 'plain' },
           images,
           strokes: strokesFor(p),
-          transform: { dx: p.x, dy: p.y, scale: p.scale, ptPerPx: PT_PER_PX },
+          transform: { dx: p.x, dy: p.y, scale: p.scale, offsetX: p.offsetX || 0, offsetY: p.offsetY || 0, ptPerPx: PT_PER_PX },
         });
       }
     }

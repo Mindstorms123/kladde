@@ -107,9 +107,18 @@ export function buildOutputHtml(snap, plan, opts = {}) {
       y += Math.round(p.pageHeightPx);
     }
     const world = [];
-    // Papier: im Seitenmodus je Blatt (Blatt 1 unter dem Titel), sonst durchgehend über die ganze Seite
+    const blockSet = Array.isArray(p.blockIndices) ? new Set(p.blockIndices) : null;
+    const strokeSet = Array.isArray(p.strokeIndices) ? new Set(p.strokeIndices) : null;
+    const isMapped = !!p.sheetKind;
+    // Papier: auf PDF-Blättern kein Linienmuster; auf Notizblättern im PDF-Modus blattfüllend unverkleinert;
+    // im normalen Seitenmodus je Blatt in Seitenkoordinaten, sonst durchgehend über die ganze Seite
+    let sheetPaperHtml = '';
     if (paper) {
-      if (sheetsMode) {
+      if (isMapped) {
+        if (p.sheetKind !== 'pdf') {
+          sheetPaperHtml = `<div class="kx-paper" style="left:0;top:0;width:${r1(p.pageWidthPx)}px;height:${r1(p.pageHeightPx)}px">${paperSvgMarkup(paper, { top: SHEET_PAPER_TOP, marginX: MARGIN_X, id: `kx-muster-${i}` })}</div>`;
+        }
+      } else if (sheetsMode) {
         world.push(`<div class="kx-paper" style="left:${r1(p.x)}px;top:${r1(p.y)}px;width:${r1(p.width)}px;height:${r1(p.height)}px">${paperSvgMarkup(paper, { top: i === 0 ? PAPER_TOP : SHEET_PAPER_TOP, marginX: MARGIN_X, id: `kx-muster-${i}` })}</div>`);
       } else {
         const ph = Math.max(extent.height, p.y + p.height);
@@ -118,20 +127,27 @@ export function buildOutputHtml(snap, plan, opts = {}) {
       }
     }
     if (content) {
-      const blocks = (snap?.blocks || []).filter((b) => intersects(b, rect));
+      const blocks = blockSet
+        ? (snap?.blocks || []).filter((_b, idx) => blockSet.has(idx))
+        : (snap?.blocks || []).filter((b) => intersects(b, rect));
       for (const b of [...blocks.filter((x) => x.bg), ...blocks.filter((x) => !x.bg)]) {
         world.push(`<div class="kx-block${b.cls ? ` ${escapeHtml(b.cls)}` : ''}" style="left:${r1(b.left)}px;top:${r1(b.top)}px;width:${Math.ceil(b.width)}px">${b.html}</div>`);
       }
     }
     if (ink) {
-      const strokes = (snap?.strokes || []).filter((s) => intersects(strokeBox(s), rect));
+      const strokes = strokeSet
+        ? (snap?.strokes || []).filter((_s, idx) => strokeSet.has(idx))
+        : (snap?.strokes || []).filter((s) => intersects(strokeBox(s), rect));
       const svg = inkSvg(strokes, { width: Math.max(extent.width, p.x + p.width), height: Math.max(extent.height, p.y + p.height) });
       if (svg) world.push(svg);
     }
     const k = r3(p.scale || 1);
-    const transform = `${k !== 1 ? `scale(${k}) ` : ''}translate(${r1(-p.x)}px,${r1(-p.y)}px)`;
+    const ox = r1(p.offsetX || 0);
+    const oy = r1(p.offsetY || 0);
+    const pre = ox || oy ? `translate(${ox}px,${oy}px) ` : '';
+    const transform = `${pre}${k !== 1 ? `scale(${k}) ` : ''}translate(${r1(-p.x)}px,${r1(-p.y)}px)`;
     const nr = pageNumbers ? `<div class="kx-nr">${i + 1} / ${pages.length}</div>` : '';
-    return `<section class="kx-sec" style="width:${w};height:${h};background:${escapeHtml(background)}"><div class="kx-world" style="width:${Math.ceil(Math.max(extent.width, p.x + p.width))}px;height:${Math.ceil(Math.max(extent.height, p.y + p.height))}px;transform:${transform}">${world.join('')}</div>${nr}</section>`;
+    return `<section class="kx-sec" style="width:${w};height:${h};background:${escapeHtml(background)}">${sheetPaperHtml}<div class="kx-world" style="width:${Math.ceil(Math.max(extent.width, p.x + p.width))}px;height:${Math.ceil(Math.max(extent.height, p.y + p.height))}px;transform:${transform}">${world.join('')}</div>${nr}</section>`;
   });
 
   let pageCss = '';

@@ -121,7 +121,7 @@ function cleanExportNode(el) {
   const c = exportDoc.importNode(el, true);
   const walk = (n) => {
     if (n.nodeType !== 1) return;
-    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox', 'kl-bg', 'kl-inkdata', 'kl-code-active', 'kl-htmlbox']) n.classList.remove(cls);
+    for (const cls of ['kl-outline', 'kl-flow', 'kl-new', 'kl-free-img', 'kl-ink-replaced', 'kl-mediabox', 'kl-bg', 'kl-inkdata', 'kl-code-active', 'kl-htmlbox', 'kl-blatt-split']) n.classList.remove(cls);
     if (!n.getAttribute('class')) n.removeAttribute('class');
     n.removeAttribute('contenteditable');
     n.removeAttribute('data-kl-hidden');
@@ -129,6 +129,13 @@ function cleanExportNode(el) {
     n.removeAttribute('data-kl-printout');
     n.removeAttribute('draggable');
     n.removeAttribute('data-kl-res');
+    if (n.hasAttribute('data-kl-sheet-styled')) {
+      const origStyle = n.getAttribute('data-kl-orig-style');
+      if (origStyle) n.setAttribute('style', origStyle);
+      else n.removeAttribute('style');
+      n.removeAttribute('data-kl-orig-style');
+      n.removeAttribute('data-kl-sheet-styled');
+    }
     if (n.tagName === 'A') { n.removeAttribute('target'); n.removeAttribute('rel'); }
     if (n.hasAttribute('data-kl-orig-src')) { n.setAttribute('src', n.getAttribute('data-kl-orig-src')); n.removeAttribute('data-kl-orig-src'); }
     if (n.hasAttribute('data-kl-orig-data')) { n.setAttribute('data', n.getAttribute('data-kl-orig-data')); n.removeAttribute('data-kl-orig-data'); }
@@ -194,6 +201,7 @@ export class PageView {
     this._paperDirty = false;
     this.scroller.replaceChildren();
     this.page = null;
+    this._baseInkRaw = [];
     this._dirtyText = false;
     this._hasOfflineInk = false;
   }
@@ -327,8 +335,10 @@ export class PageView {
     this.baseInk = new InkLayer(page, { scroller: this.scroller });
     this.baseInk.setEnabled(false);
     try {
-      this.baseInk.setStrokes(content.inkml ? parseInkML(content.inkml) : []);
+      this._baseInkRaw = content.inkml ? parseInkML(content.inkml) : [];
+      this.baseInk.setStrokes(this._baseInkRaw);
     } catch (e) {
+      this._baseInkRaw = [];
       console.warn('InkML nicht lesbar', e);
     }
 
@@ -498,8 +508,13 @@ export class PageView {
     // Klick auf freie Fläche → neuer Textblock an dieser Stelle
     if ((e.target === this.contentEl || e.target === this.page) && !this.media?.consumeJustDeselected?.()) {
       const r = this.page.getBoundingClientRect();
-      const left = Math.max(0, e.clientX - r.left);
-      const top = Math.max(0, e.clientY - r.top);
+      let left = Math.max(0, e.clientX - r.left);
+      let top = Math.max(0, e.clientY - r.top);
+      if (this.seiten?.isMapped?.()) {
+        ({ x: left, y: top } = this.seiten.viewToPage(left, top));
+        left = Math.max(0, left);
+        top = Math.max(0, top);
+      }
       this.addOutline(left, top);
     }
   }
@@ -621,7 +636,7 @@ export class PageView {
     const groupsAfter = {};
     let savedIds = new Set();
     if (this._inkDirty() || this._hasOfflineInk) {
-      const strokes = this.editInk.getStrokes();
+      const strokes = this.getPageEditStrokes();
       const plan = planInkSave(this.localInk.groups, strokes, uid);
       savedIds = plan.savedIds;
       for (const act of plan.actions) {
@@ -670,17 +685,22 @@ export class PageView {
     const cmds = buildInkAttachmentCommands({ existing: this._inkAttachment, hasGroups, partName, left: 48, top: top + 40 });
     if (!cmds.length) return;
     inkCommands.push(...cmds);
-    if (hasGroups) {
-      const { bytes } = encodeInkPayload({ groups: groupsAfter, paper, layout }, { updatedAt: Date.now() });
-      binaries.push({ name: partName, type: 'application/json', data: bytes });
-    }
-    this._inkAttachmentNext = hasGroups
-      ? { found: true, hasBox: true, id: null, dataId: INK_DATA_ID }
-      : { found: false, hasBox: true, id: null, dataId: null };
+    const { bytes } = encodeInkPayload({ groups: groupsAfter, paper, layout }, { updatedAt: Date.now() });
+    binaries.push({ name: partName, type: 'application/json', data: bytes });
+    this._inkAttachmentNext = { found: true, hasBox: true, id: null, dataId: INK_DATA_ID };
   }
 
   _inkDirty() {
     return !!this.editInk && (this.editInk.isDirty() || this._inkPending);
+  }
+
+  getPageBaseStrokes() {
+    return this._baseInkRaw || this.baseInk?.getStrokes?.() || [];
+  }
+
+  getPageEditStrokes() {
+    const strokes = this.editInk?.getStrokes?.() || [];
+    return this.seiten?.strokesToPage ? this.seiten.strokesToPage(strokes) : strokes;
   }
 
   /** Nach reinem Stift-Speichern: kein Neuladen, nur Gruppen übernehmen (währenddessen Gezeichnetes bleibt erhalten). */
