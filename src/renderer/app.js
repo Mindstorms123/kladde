@@ -10,6 +10,7 @@ import { sameLayout } from './seiten/formats.js';
 import { createOutput } from './export/run.js';
 import { PageView, buildConflictCopyPayload } from './page-view.js';
 import { diffHtmlDocuments } from './patch.js';
+import { resolveFreshnessAfterLoad, decideBackgroundRefresh, planSaveBeforePatch } from './save-logic.js';
 
 // Fehler-Codes (code/status) gehen über Electron contextBridge verloren → in der Hauptwelt auspacken
 function unwrapBridge(raw) {
@@ -52,6 +53,7 @@ const state = {
   section: null,     // { id, name, notebookId }
   pages: [],
   page: null,        // Metadaten der offenen Seite
+  freshPageId: null, // ID der Seite, deren geladener Stand bestätigt frisch ist
   saving: false,
   offline: false,
   queuedIds: new Set(),
@@ -284,6 +286,7 @@ async function closeNotebook(nb) {
     state.section = null;
     state.pages = [];
     state.page = null;
+    state.freshPageId = null;
     view.clear();
     updateSaveState();
     renderPages();
@@ -476,6 +479,7 @@ async function openSection(section, refresh = false) {
   if (!(await leavePage())) return;
   state.section = section;
   state.page = null;
+  state.freshPageId = null;
   view.clear();
   updateSaveState();
   k.sync.setFocus({ notebookId: section.notebookId || null, sectionId: section.id, pageId: null }).catch(() => {});
@@ -503,10 +507,11 @@ async function openSection(section, refresh = false) {
 
 // ---------- Seite ----------
 let openToken = 0;
-async function openPage(p, { keepScroll = false, quiet = false, refresh = false, fromSyncUpdate = false } = {}) {
+async function openPage(p, { keepScroll = false, quiet = false, refresh = false, fromSyncUpdate = false, confirmedFresh = false } = {}) {
   if (state.page?.id !== p.id && !(await leavePage())) return;
   const token = ++openToken;
   const scroll = keepScroll ? { x: $('#blatt').scrollLeft, y: $('#blatt').scrollTop } : null;
+  if (state.page?.id !== p.id || refresh) state.freshPageId = null;
   state.page = p;
   renderPages();
   if (!quiet) status('Lade Seite …', { sticky: true });
@@ -546,17 +551,34 @@ async function openPage(p, { keepScroll = false, quiet = false, refresh = false,
     paperMenu.refresh();
     sheetMenu.refresh();
 
-    if (r.fromCache && !refresh && !fromSyncUpdate && !r.queued && !r.offline) {
+    const loadState = resolveFreshnessAfterLoad({
+      pageId: p.id,
+      response: r,
+      confirmedFresh: refresh || confirmedFresh,
+    });
+    state.freshPageId = loadState.freshPageId;
+
+    if (loadState.checkInBackground && !fromSyncUpdate) {
       k.onenote.page(p.id, { refresh: true, ifModified: true }).then((r2) => {
         if (token !== openToken || state.page?.id !== p.id) return;
-        if (r2.offline) {
+        const decision = decideBackgroundRefresh({
+          response: r2,
+          baseModified: view.baseModified,
+          isDirty: view.isDirty(),
+          isSaving: state.saving,
+        });
+        if (decision.action === 'offline') {
           state.offline = true;
           renderPages();
           return;
         }
-        if (!r2.unchanged && !view.isDirty() && !state.saving) {
+        if (decision.action === 'confirm') {
+          state.freshPageId = p.id;
+          return;
+        }
+        if (decision.action === 'reload') {
           const caret = view.caretState();
-          openPage(p, { keepScroll: true, quiet: true, fromSyncUpdate: true }).then(() => {
+          openPage(p, { keepScroll: true, quiet: true, fromSyncUpdate: true, confirmedFresh: true }).then(() => {
             if (token === openToken && state.page?.id === p.id) view.restoreCaret(caret);
           }).catch(() => {});
         }
@@ -614,10 +636,27 @@ async function save() {
   let res;
   try {
     res = await view.buildSave();
-    if (state.offline || !navigator.onLine) {
+    const plan = await planSaveBeforePatch({
+      pageId: page.id,
+      freshPageId: state.freshPageId,
+      baseModified: res.baseModified,
+      isOffline: state.offline,
+      isNavigatorOnline: navigator.onLine,
+      verifyFresh: (id) => k.onenote.page(id, { refresh: true, ifModified: true }),
+    });
+    if (plan.action === 'offline') {
+      state.offline = true;
       await enqueueOfflineSave(page, res);
       return true;
     }
+    if (plan.action === 'conflict') {
+      await enqueueOfflineSave(page, res);
+      state.saving = false;
+      view.saving = false;
+      await syncQueue();
+      return true;
+    }
+    state.freshPageId = plan.freshPageId;
     if (res.commands.length) await k.onenote.patch(page.id, res.commands, res.binaries);
     await k.ink.save(page.id, res.inkAfter);
     const newTitle = view.titleInput.value.trim();
@@ -762,7 +801,7 @@ async function deletePage(p) {
     await k.onenote.deletePage(p.id);
     state.pages = state.pages.filter((x) => x.id !== p.id);
     state.queuedIds.delete(p.id);
-    if (state.page?.id === p.id) { state.page = null; view.clear(); updateSaveState(); paperMenu.refresh(); sheetMenu.refresh(); }
+    if (state.page?.id === p.id) { state.page = null; state.freshPageId = null; view.clear(); updateSaveState(); paperMenu.refresh(); sheetMenu.refresh(); }
     renderPages();
     status('Seite gelöscht');
   } catch (e) { fehler(e, 'Löschen'); }
@@ -789,7 +828,7 @@ async function performMoveOrCopy(p, target, mode) {
       await k.onenote.movePage(p.id, target.id);
       state.pages = state.pages.filter((x) => x.id !== p.id);
       state.queuedIds.delete(p.id);
-      if (state.page?.id === p.id) { state.page = null; view.clear(); }
+      if (state.page?.id === p.id) { state.page = null; state.freshPageId = null; view.clear(); }
       renderPages();
       status(`Seite nach „${target.name}“ verschoben`);
     } else {
@@ -1267,7 +1306,7 @@ async function openAccount() {
     if (d.returnValue === 'abmelden') {
       if (!(await leavePage())) return;
       await k.auth.logout();
-      Object.assign(state, { tree: [], section: null, pages: [], page: null, queuedIds: new Set(), lastDirtyReported: null });
+      Object.assign(state, { tree: [], section: null, pages: [], page: null, freshPageId: null, queuedIds: new Set(), lastDirtyReported: null });
       updateQueueBadge(0);
       renderSyncStatus({ running: false });
       view.clear();
