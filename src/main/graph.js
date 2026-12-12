@@ -82,11 +82,11 @@ const SEL = '$select=id,displayName,lastModifiedDateTime';
 /** Notizbücher, Abschnittsgruppen und Abschnitte als Baum. */
 export async function tree() {
   const [notebooks, groups, sections] = await Promise.all([
-    all(`/notebooks?$select=id,displayName,color,isShared,lastModifiedDateTime,links&$top=100`),
+    all(`/notebooks?$select=id,displayName,isShared,lastModifiedDateTime,links&$top=100`),
     all(`/sectionGroups?${SEL}&$expand=parentNotebook($select=id),parentSectionGroup($select=id)&$top=100`),
     all(`/sections?${SEL}&$expand=parentNotebook($select=id),parentSectionGroup($select=id)&$top=100`),
   ]);
-  const byNb = new Map(notebooks.map((n) => [n.id, { id: n.id, name: n.displayName, color: n.color, shared: !!n.isShared, webUrl: n.links?.oneNoteWebUrl?.href || '', groups: [], sections: [] }]));
+  const byNb = new Map(notebooks.map((n) => [n.id, { id: n.id, name: n.displayName, shared: !!n.isShared, webUrl: n.links?.oneNoteWebUrl?.href || '', groups: [], sections: [] }]));
   const byGroup = new Map(groups.map((g) => [g.id, { id: g.id, name: g.displayName, groups: [], sections: [] }]));
   for (const g of groups) {
     const node = byGroup.get(g.id);
