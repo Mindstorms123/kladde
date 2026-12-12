@@ -135,6 +135,13 @@ export function serializeBlock(el) {
     if (n.hasAttribute('data-kl-orig-data')) { n.setAttribute('data', n.getAttribute('data-kl-orig-data')); n.removeAttribute('data-kl-orig-data'); }
     n.removeAttribute('data-kl-res');
     n.removeAttribute('data-kl-printout');
+    if (n.hasAttribute('data-kl-sheet-styled')) {
+      const origStyle = n.getAttribute('data-kl-orig-style');
+      if (origStyle) n.setAttribute('style', origStyle);
+      else n.removeAttribute('style');
+      n.removeAttribute('data-kl-orig-style');
+      n.removeAttribute('data-kl-sheet-styled');
+    }
     if (n.hasAttribute('data-kl-orig-fullres-src')) { n.setAttribute('data-fullres-src', n.getAttribute('data-kl-orig-fullres-src')); n.removeAttribute('data-kl-orig-fullres-src'); }
     if (n.hasAttribute('data-kl-part')) {
       const part = n.getAttribute('data-kl-part');

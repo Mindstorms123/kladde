@@ -70,6 +70,11 @@ test('Anhang-Befehle: reine Papier-Seite legt Anhang an bzw. ersetzt ihn (hasGro
   assert.equal(add[0].action, 'append');
   const rep = buildInkAttachmentCommands({ existing: { found: true, hasBox: true, dataId: 'kl-ink-data' }, hasGroups: true, partName: 'kladdeinkab' });
   assert.deepEqual(rep.map((c) => [c.target, c.action]), [['#kl-ink-data', 'replace']]);
-  const del = buildInkAttachmentCommands({ existing: { found: true, hasBox: true, dataId: 'kl-ink-data' }, hasGroups: false });
-  assert.deepEqual(del, [{ target: '#kl-ink-data', action: 'replace', content: '' }]);
+  const del = buildInkAttachmentCommands({ existing: { found: true, hasBox: true, dataId: 'kl-ink-data' }, hasGroups: false, partName: 'kladdeinkempty' });
+  assert.deepEqual(del, [{
+    target: '#kl-ink-data',
+    action: 'replace',
+    content: '<object data-id="kl-ink-data" data-attachment="kladde-ink.json" data="name:kladdeinkempty" type="application/json"></object>',
+  }]);
+  assert.deepEqual(buildInkAttachmentCommands({ existing: { found: false, hasBox: false }, hasGroups: false }), []);
 });

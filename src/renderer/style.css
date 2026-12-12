@@ -683,6 +683,12 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 /* Seitenmodus: etwas grauer Rand links/oben wie in Xournal++ (die Seite als Ganzes rückt ein, Koordinaten bleiben relativ zur Seite) */
 .blatt:has(> .kl-page.kl-seitenmodus) { background: #d9d5cb; }
 .kl-page.kl-seitenmodus { margin: 24px 0 0 32px; }
+/* PDF-Blätter im Seitenmodus: Seitentitel schwebt sauber über Blatt 1, damit er das PDF nicht überdeckt */
+.kl-page.kl-seitenmodus.kl-seitenmodus-pdf { margin-top: 108px; }
+.kl-page.kl-seitenmodus.kl-seitenmodus-pdf > .kl-title { left: 0; top: -84px; }
+.kl-outline.kl-blatt-split { pointer-events: none; }
+.kl-outline.kl-blatt-split, .kl-outline.kl-blatt-split:hover, .kl-outline.kl-blatt-split:focus-within { box-shadow: none; }
+.kl-outline.kl-blatt-split > * { pointer-events: auto; }
 #ausgabe-dialog label { margin: 0; }
 #ausgabe-dialog label input[type=radio], #ausgabe-dialog label input[type=checkbox] { display: inline-block; width: auto; margin: 0; padding: 0; flex: none; }
 #ausgabe-dialog label select, #ausgabe-dialog .unter select { display: inline-block; width: auto; margin: 0; padding: 3px 6px; border: 1px solid var(--linie); border-radius: 6px; background: #fff; }

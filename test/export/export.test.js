@@ -178,3 +178,55 @@ test('MediaBox-Leser für Chromium-PDFs', () => {
   const pdf = Buffer.from('1 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 594.96 841.92]>> endobj 3 0 obj <</Type /Pages /Kids [1 0 R] /MediaBox [0 0 1 1]>> 4 0 obj <</Type /Page /MediaBox [0 0 841.92 594.96]>>', 'latin1');
   assert.deepEqual(pdfMediaBoxes(pdf), [{ width: 594.96, height: 841.92 }, { width: 841.92, height: 594.96 }]);
 });
+
+test('Export im PDF-Seitenmodus: PDF je Blatt, Kritzeleien bleiben auf dem PDF, Notizen rechts auf Folgeseiten', () => {
+  const pdfSnap = {
+    title: 'Blatt12',
+    extent: { width: 1100, height: 2000 },
+    paper: { pattern: 'grid-5' },
+    blocks: [
+      { left: 48, top: 24, width: 600, height: 60, html: '<div class="kx-titel">Blatt12</div>', kind: 'title' },
+      { left: 48, top: 120, width: 600, height: 848, html: '<img src="data:image/png;base64,P1==">', kind: 'pdf', pdfRect: { left: 48, top: 120, width: 600, height: 848 } },
+      { left: 48, top: 992, width: 600, height: 848, html: '<img src="data:image/png;base64,P2==">', kind: 'pdf', pdfRect: { left: 48, top: 992, width: 600, height: 848 } },
+      { left: 720, top: 160, width: 260, height: 60, html: '<div><p>Notiz rechts</p></div>', kind: 'block' },
+    ],
+    strokes: [
+      stroke('auf-pdf1', 150, 300),
+      stroke('daneben', 750, 260),
+    ],
+  };
+
+  const plan = planOutput('sheets', {
+    layout: { format: 'A4', orientation: 'portrait', sheets: 1 },
+    blocks: pdfSnap.blocks,
+    strokes: pdfSnap.strokes,
+  });
+  assert.equal(plan.isPdfMode, true);
+  assert.equal(plan.pages.length, 3);
+  assert.deepEqual(plan.pages.map((p) => p.sheetKind), ['pdf', 'pdf', 'overflow']);
+
+  // HTML für Druck/PDF: jedes Blatt eine Section, PDF-Blätter ohne Karomuster, Notizblatt mit Karomuster
+  const { html } = buildOutputHtml(pdfSnap, plan, { media: 'print', pageNumbers: true });
+  const secs = html.split('<section').slice(1);
+  assert.equal(secs.length, 3);
+  assert.ok(secs[0].includes('P1==') && !secs[0].includes('P2==') && !secs[0].includes('Notiz rechts'));
+  assert.ok(secs[0].includes('<path ') && !secs[0].includes('class="kx-paper"'), 'Kritzelei auf PDF 1 ohne Karomuster dahinter');
+  assert.ok(secs[1].includes('P2==') && !secs[1].includes('<path '));
+  assert.ok(secs[2].includes('Notiz rechts') && secs[2].includes('<path ') && secs[2].includes('class="kx-paper"'));
+
+  // Screen-Ausgabe für PNG-Kacheln
+  const screen = buildOutputHtml(pdfSnap, plan, { media: 'screen' });
+  assert.equal(screen.sections.length, 3);
+  assert.deepEqual(screen.sections.map((s) => s.y), [0, 1123, 2246]);
+
+  // Xournal++-Strich-Transformation mit offsetX/offsetY
+  const p0 = plan.pages[0];
+  const xml = strokeToXopp(pdfSnap.strokes[0], { dx: p0.x, dy: p0.y, scale: p0.scale, offsetX: p0.offsetX, offsetY: p0.offsetY, ptPerPx: PT_PER_PX });
+  const m = /<stroke [^>]*>([^<]+)<\/stroke>/.exec(xml);
+  assert.ok(m);
+  const [x0, y0] = m[1].split(' ').map(Number);
+  // (150 - 48) * scale + offsetX in pt
+  const expectedX = ((150 - p0.x) * p0.scale + p0.offsetX) * PT_PER_PX;
+  const expectedY = ((300 - p0.y) * p0.scale + p0.offsetY) * PT_PER_PX;
+  assert.ok(Math.abs(x0 - expectedX) < 0.05 && Math.abs(y0 - expectedY) < 0.05);
+});

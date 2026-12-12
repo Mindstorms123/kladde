@@ -115,6 +115,9 @@ function updateSaveState() {
   if (dirty && !state.saving) {
     status('Ungespeicherte Änderungen', { sticky: true });
     scheduleAutosave();
+  } else if (!dirty) {
+    clearTimeout(autosaveTimer);
+    if ($('#status').textContent === 'Ungespeicherte Änderungen') status('');
   }
 }
 

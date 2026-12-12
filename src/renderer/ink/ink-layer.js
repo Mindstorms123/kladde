@@ -544,6 +544,51 @@ export class InkLayer {
     return this._strokes.map(cloneStroke);
   }
 
+  hasActiveInteraction() {
+    return this._activeMode !== null;
+  }
+
+  /**
+   * Bildet alle vorhandenen Striche (inkl. Rückgängig-/Wiederholen-Verlauf und Zwischenablage) über eine
+   * Funktion ab, ohne den Speicherstatus (isDirty) oder die Verlaufshistorie zu verändern.
+   * @param {(stroke: object) => object} mapStroke
+   */
+  remapStrokes(mapStroke) {
+    if (this._destroyed || typeof mapStroke !== 'function') return;
+    const mapList = (list) => (Array.isArray(list) ? list.map((s) => cloneStroke(mapStroke(s))) : list);
+    const mapEntry = (entry) => {
+      if (!entry) return entry;
+      if (entry.type === 'add') return { ...entry, strokes: mapList(entry.strokes) };
+      if (entry.type === 'erase') {
+        return { ...entry, items: entry.items.map((it) => ({ ...it, stroke: cloneStroke(mapStroke(it.stroke)) })) };
+      }
+      if (entry.type === 'update') {
+        return {
+          ...entry,
+          items: entry.items.map((it) => ({
+            before: cloneStroke(mapStroke(it.before)),
+            after: cloneStroke(mapStroke(it.after)),
+          })),
+        };
+      }
+      if (entry.type === 'replace') {
+        return {
+          ...entry,
+          addedStrokes: mapList(entry.addedStrokes),
+          removedItems: entry.removedItems.map((it) => ({ ...it, stroke: cloneStroke(mapStroke(it.stroke)) })),
+        };
+      }
+      return entry;
+    };
+    this._strokes = mapList(this._strokes);
+    this._undoStack = this._undoStack.map(mapEntry);
+    this._redoStack = this._redoStack.map(mapEntry);
+    this._clipboard = mapList(this._clipboard);
+    this._strokeBoundsCache = new WeakMap();
+    this._recomputeLogicalSize();
+    this.redraw();
+  }
+
   canUndo() {
     return this._undoStack.length > 0;
   }

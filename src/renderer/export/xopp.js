@@ -47,17 +47,19 @@ export function xoppColor(color, opacity = 1) {
 }
 
 /**
- * Strich → <stroke>. Koordinaten: Seiten-px → Ausgabeseite: ((x − dx)·scale)·ptPerPx.
- * @param t { dx, dy, scale (Seiten-px → Ausgabe-px), ptPerPx }
+ * Strich → <stroke>. Koordinaten: Seiten-px → Ausgabeseite: ((x − dx)·scale + offsetX)·ptPerPx.
+ * @param t { dx, dy, scale (Seiten-px → Ausgabe-px), offsetX, offsetY, ptPerPx }
  */
-export function strokeToXopp(stroke, { dx = 0, dy = 0, scale = 1, ptPerPx = PT_PER_PX } = {}) {
+export function strokeToXopp(stroke, { dx = 0, dy = 0, scale = 1, offsetX = 0, offsetY = 0, ptPerPx = PT_PER_PX } = {}) {
   let pts = (stroke?.points || []).filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y));
   if (!pts.length) return '';
   if (pts.length === 1) pts = [pts[0], { ...pts[0], x: pts[0].x + 0.01 }];
   const k = scale * ptPerPx;
+  const ox = offsetX * ptPerPx;
+  const oy = offsetY * ptPerPx;
   const hl = stroke.kind === 'highlighter';
   const nominal = (Number.isFinite(stroke.width) && stroke.width > 0 ? stroke.width : 2) * k;
-  const coords = pts.map((p) => `${f2((p.x - dx) * k)} ${f2((p.y - dy) * k)}`).join(' ');
+  const coords = pts.map((p) => `${f2((p.x - dx) * k + ox)} ${f2((p.y - dy) * k + oy)}`).join(' ');
   const opacity = Number.isFinite(stroke.opacity) ? stroke.opacity : (hl ? 0.35 : 1);
   let width;
   if (hl) {
