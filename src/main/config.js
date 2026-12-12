@@ -2,13 +2,7 @@
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-
-const DEFAULTS = {
-  clientId: '',          // Anwendungs-ID (Client-ID) aus der eigenen Entra-App-Registrierung
-  tenant: 'common',      // common | consumers | organizations | <Tenant-ID>
-  forceX11: false,       // Fallback, falls der Stiftdruck unter Wayland fehlt
-  autosaveSeconds: 4,
-};
+import { CONFIG_DEFAULTS, normalizeConfig, applyConfigPatch } from './config-logic.js';
 
 let cache = null;
 
@@ -16,27 +10,24 @@ function file() {
   return path.join(app.getPath('userData'), 'config.json');
 }
 
+function cloneConfig(cfg) {
+  return { ...cfg, closedNotebooks: [...(cfg.closedNotebooks || [])] };
+}
+
 export function getConfig() {
-  if (cache) return { ...cache };
+  if (cache) return cloneConfig(cache);
   try {
-    cache = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(file(), 'utf8')) };
+    cache = normalizeConfig(JSON.parse(fs.readFileSync(file(), 'utf8')));
   } catch {
-    cache = { ...DEFAULTS };
+    cache = normalizeConfig(CONFIG_DEFAULTS);
   }
-  return { ...cache };
+  return cloneConfig(cache);
 }
 
 export function setConfig(patch) {
-  const allowed = Object.keys(DEFAULTS);
-  const next = { ...getConfig() };
-  for (const [k, v] of Object.entries(patch || {})) {
-    if (!allowed.includes(k)) continue;
-    if (typeof v !== typeof DEFAULTS[k]) continue;
-    next[k] = typeof v === 'string' ? v.trim() : v;
-  }
-  if (next.tenant === '') next.tenant = 'common';
+  const next = applyConfigPatch(getConfig(), patch);
   fs.mkdirSync(path.dirname(file()), { recursive: true });
   fs.writeFileSync(file(), JSON.stringify(next, null, 2));
   cache = next;
-  return { ...cache };
+  return cloneConfig(cache);
 }

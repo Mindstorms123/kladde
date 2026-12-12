@@ -108,11 +108,10 @@ export function listQueue() {
 
 // ---------- Lokaler Suchindex ----------
 
-export function updateSearchIndex({ pageId, title, html, sectionId, sectionName, notebookId, notebookName, modified }) {
-  if (!pageId) return;
-  const idx = readJSON('index', 'suche') || { pages: {} };
-  const prev = idx.pages[pageId] || {};
-  idx.pages[pageId] = {
+function applySearchIndexEntry(pages, { pageId, title, html, sectionId, sectionName, notebookId, notebookName, modified }) {
+  if (!pageId) return false;
+  const prev = pages[pageId] || {};
+  pages[pageId] = {
     pageId,
     title: title !== undefined ? title : (prev.title || ''),
     sectionId: sectionId || prev.sectionId || '',
@@ -122,17 +121,49 @@ export function updateSearchIndex({ pageId, title, html, sectionId, sectionName,
     modified: modified || prev.modified || '',
     text: html !== undefined ? htmlToPlainText(html) : (prev.text || ''),
   };
-  writeJSON('index', 'suche', idx);
+  return true;
+}
+
+export function updateSearchIndex(entry) {
+  if (!entry?.pageId) return;
+  updateSearchIndexBatch([entry]);
+}
+
+export function updateSearchIndexBatch(entries) {
+  if (!entries?.length) return;
+  const idx = readJSON('index', 'suche') || { pages: {} };
+  if (!idx.pages || typeof idx.pages !== 'object') idx.pages = {};
+  let changed = false;
+  for (const entry of entries) {
+    if (applySearchIndexEntry(idx.pages, entry)) changed = true;
+  }
+  if (changed) writeJSON('index', 'suche', idx);
 }
 
 export function removeSearchIndex(pageId) {
+  if (!pageId) return;
+  removeSearchIndexBatch([pageId]);
+}
+
+export function removeSearchIndexBatch(pageIds) {
+  if (!pageIds?.length) return;
   const idx = readJSON('index', 'suche');
-  if (!idx?.pages?.[pageId]) return;
-  delete idx.pages[pageId];
-  writeJSON('index', 'suche', idx);
+  if (!idx?.pages) return;
+  let changed = false;
+  for (const pageId of pageIds) {
+    if (idx.pages[pageId]) {
+      delete idx.pages[pageId];
+      changed = true;
+    }
+  }
+  if (changed) writeJSON('index', 'suche', idx);
+}
+
+export function readSearchIndexMap() {
+  const idx = readJSON('index', 'suche');
+  return idx?.pages && typeof idx.pages === 'object' ? idx.pages : {};
 }
 
 export function readSearchIndex() {
-  const idx = readJSON('index', 'suche');
-  return idx?.pages ? Object.values(idx.pages) : [];
+  return Object.values(readSearchIndexMap());
 }
