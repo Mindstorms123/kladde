@@ -51,11 +51,12 @@ export function findInkAttachment(html) {
 
 /**
  * Erzeugt die Graph-PATCH-Befehle für das <object> gemäß onenote-update-page-Regeln:
- * - Neues <div data-id="kl-inkdata-box"><object .../></div> per body/append, falls noch nicht vorhanden
+ * - Neues <div data-id="kl-inkdata-box"><object ...></object></div> per body/append, falls noch nicht vorhanden
  * - append in #kl-inkdata-box, falls Box existiert aber <object> fehlt
  * - replace auf #kl-ink-data (oder generierte id), falls <object> bereits existiert
- * - replace mit "" (Löschen), falls keine Strichgruppen mehr vorhanden sind
- * `hasGroups` heißt hier „Anhang hat Inhalt“ – auch eine reine Papier-Einstellung ohne Striche zählt.
+ * - falls kein Inhalt mehr vorhanden ist (`!hasGroups`), wird ein bestehendes <object> mit einem
+ *   leeren Vektoranhang ersetzt statt `replace` mit `content: ""` (Graph lehnt leeres `$content:` auf <object> ab)
+ * `hasGroups` heißt hier „Anhang hat Inhalt“ – auch eine reine Papier-/Seitenmodus-Einstellung ohne Striche zählt.
  */
 export function buildInkAttachmentCommands({
   existing,
@@ -68,18 +69,14 @@ export function buildInkAttachmentCommands({
 }) {
   const found = !!existing?.found;
   const hasBox = !!existing?.hasBox;
-  if (!hasGroups) {
-    if (!found) return [];
-    const target = existing.dataId ? `#${existing.dataId}` : existing.id;
-    return target ? [{ target, action: 'replace', content: '' }] : [];
-  }
+  if (!hasGroups && !found) return [];
   if (!partName || !/^[A-Za-z0-9_-]+$/.test(partName)) {
     throw new Error('Ungültiger Multipart-Teilname für Vektoranhang');
   }
-  const objectHtml = `<object data-id="${INK_DATA_ID}" data-attachment="${attachmentName}" data="name:${partName}" type="${mimeType}" />`;
+  const objectHtml = `<object data-id="${INK_DATA_ID}" data-attachment="${attachmentName}" data="name:${partName}" type="${mimeType}"></object>`;
   if (found) {
     const target = existing.dataId ? `#${existing.dataId}` : existing.id;
-    return [{ target, action: 'replace', content: objectHtml }];
+    return target ? [{ target, action: 'replace', content: objectHtml }] : [];
   }
   if (hasBox) {
     return [{ target: `#${INK_BOX_DATA_ID}`, action: 'append', content: objectHtml }];

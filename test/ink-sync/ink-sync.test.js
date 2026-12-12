@@ -165,7 +165,7 @@ test('buildInkAttachmentCommands deckt Anlegen, Ersetzen, Nachfüllen und Lösch
   assert.deepEqual(replaceCmds, [{
     target: `#${INK_DATA_ID}`,
     action: 'replace',
-    content: `<object data-id="${INK_DATA_ID}" data-attachment="${INK_ATTACHMENT_NAME}" data="name:inkvec2" type="application/json" />`,
+    content: `<object data-id="${INK_DATA_ID}" data-attachment="${INK_ATTACHMENT_NAME}" data="name:inkvec2" type="application/json"></object>`,
   }]);
 
   const refillCmds = buildInkAttachmentCommands({
@@ -176,11 +176,16 @@ test('buildInkAttachmentCommands deckt Anlegen, Ersetzen, Nachfüllen und Lösch
   assert.equal(refillCmds[0].target, `#${INK_BOX_DATA_ID}`);
   assert.equal(refillCmds[0].action, 'append');
 
-  const deleteCmds = buildInkAttachmentCommands({
+  const clearCmds = buildInkAttachmentCommands({
     existing: { found: true, hasBox: true, dataId: INK_DATA_ID },
     hasGroups: false,
+    partName: 'inkempty',
   });
-  assert.deepEqual(deleteCmds, [{ target: `#${INK_DATA_ID}`, action: 'replace', content: '' }]);
+  assert.deepEqual(clearCmds, [{
+    target: `#${INK_DATA_ID}`,
+    action: 'replace',
+    content: `<object data-id="${INK_DATA_ID}" data-attachment="${INK_ATTACHMENT_NAME}" data="name:inkempty" type="application/json"></object>`,
+  }]);
 
   const noopCmds = buildInkAttachmentCommands({
     existing: { found: false, hasBox: false },
