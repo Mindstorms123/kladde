@@ -141,16 +141,16 @@ function penLassoHover(e) {
 export class InkLayer {
   /**
    * @param {HTMLElement} host - Page element (position: relative).
-   * @param {{ scroller?: HTMLElement, onChange?: (delta: { added: Array<object>, removed: Array<object>, updated?: Array<object> }) => void, onSelectionChange?: (ids: Array<string>) => void, onLogicalSizeChange?: (width: number, height: number) => void, zoom?: number, recognizeShapes?: boolean, snapEnabled?: boolean }} [options]
+   * @param {{ scroller?: HTMLElement, onChange?: (delta: { added: Array<object>, removed: Array<object>, updated?: Array<object> }) => void, onSelectionChange?: (ids: Array<string>) => void, onSizeChange?: () => void, zoom?: number, recognizeShapes?: boolean, snapEnabled?: boolean }} [options]
    */
-  constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {}, onLogicalSizeChange = () => {}, zoom = 1, recognizeShapes = false, snapEnabled = true } = {}) {
+  constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {}, onSizeChange = () => {}, zoom = 1, recognizeShapes = false, snapEnabled = true } = {}) {
     if (!host) throw new Error('InkLayer requires a host element');
 
     this._host = host;
     this._scroller = scroller || host;
     this._onChange = typeof onChange === 'function' ? onChange : () => {};
     this._onSelectionChange = typeof onSelectionChange === 'function' ? onSelectionChange : () => {};
-    this._onLogicalSizeChange = typeof onLogicalSizeChange === 'function' ? onLogicalSizeChange : () => {};
+    this._onSizeChange = typeof onSizeChange === 'function' ? onSizeChange : () => {};
     this._destroyed = false;
     this._zoom = clamp(Number.isFinite(zoom) && zoom > 0 ? zoom : 1, 0.1, 10);
     this._zoomExplicit = Number.isFinite(zoom) && zoom !== 1;
@@ -173,6 +173,8 @@ export class InkLayer {
     this._baseHostH = Math.max(MIN_LOGICAL_HEIGHT, host.scrollHeight || 0);
     this._logicalW = this._baseHostW;
     this._logicalH = this._baseHostH;
+    this._contentRight = 0;
+    this._contentBottom = 0;
 
     // Elements
     this._sizer = doc.createElement('div');
@@ -759,9 +761,27 @@ export class InkLayer {
 
   redraw() {
     if (this._destroyed) return;
+    this._syncLogicalToHost();
     this._syncCanvasGeometry(true);
     this._renderMainCanvas();
     this._renderPreviewOverlay();
+  }
+
+  getContentBounds() {
+    return { left: 0, top: 0, width: this._contentRight, height: this._contentBottom };
+  }
+
+  _syncLogicalToHost() {
+    const hostW = Math.max(MIN_LOGICAL_WIDTH, this._baseHostW, Math.ceil(this._contentRight + 300), this._host.clientWidth || 0);
+    const hostH = Math.max(MIN_LOGICAL_HEIGHT, this._baseHostH, Math.ceil(this._contentBottom + 300), this._host.clientHeight || 0);
+    if (hostW !== this._logicalW) {
+      this._logicalW = hostW;
+      this._sizer.style.width = `${hostW}px`;
+    }
+    if (hostH !== this._logicalH) {
+      this._logicalH = hostH;
+      this._sizer.style.height = `${hostH}px`;
+    }
   }
 
   destroy() {
@@ -915,6 +935,8 @@ export class InkLayer {
   _recomputeLogicalSize() {
     const prevW = this._logicalW;
     const prevH = this._logicalH;
+    const prevR = this._contentRight;
+    const prevB = this._contentBottom;
     let maxRight = 0;
     let maxBottom = 0;
     for (const s of this._strokes) {
@@ -923,12 +945,16 @@ export class InkLayer {
       if (b.top + b.height > maxBottom) maxBottom = b.top + b.height;
     }
 
+    this._contentRight = maxRight;
+    this._contentBottom = maxBottom;
     this._logicalW = Math.max(MIN_LOGICAL_WIDTH, this._baseHostW, Math.ceil(maxRight + 300));
     this._logicalH = Math.max(MIN_LOGICAL_HEIGHT, this._baseHostH, Math.ceil(maxBottom + 300));
     this._sizer.style.width = `${this._logicalW}px`;
     this._sizer.style.height = `${this._logicalH}px`;
-    if (this._logicalW !== prevW || this._logicalH !== prevH) {
-      this._onLogicalSizeChange(this._logicalW, this._logicalH);
+
+    if (this._logicalW !== prevW || this._logicalH !== prevH || maxRight !== prevR || maxBottom !== prevB) {
+      this._onSizeChange();
+      this._syncLogicalToHost();
     }
   }
 
@@ -946,7 +972,8 @@ export class InkLayer {
       changed = true;
     }
     if (changed) {
-      this._onLogicalSizeChange(this._logicalW, this._logicalH);
+      if (x > this._contentRight) this._contentRight = x;
+      if (y > this._contentBottom) this._contentBottom = y;
       const rightEdge = this._canvasLeft + this._canvasCssW;
       const bottomEdge = this._canvasTop + this._canvasCssH;
       if (x > rightEdge - 64 || y > bottomEdge - 64) {
@@ -954,6 +981,7 @@ export class InkLayer {
         this._renderMainCanvas();
         if (this._activeStroke) this._renderFullPreview();
       }
+      this._onSizeChange();
     }
   }
 

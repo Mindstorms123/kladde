@@ -17,7 +17,7 @@ import { isHtmlBoxDataId } from './html-embed/logic.js';
 import { PaperLayer } from './paper/layer.js';
 import { normalizePaper, samePaper } from './paper/patterns.js';
 import { SeitenController } from './seiten/controller.js';
-import { normalizeLayout } from './seiten/formats.js';
+import { normalizeLayout, pageContentSize } from './seiten/formats.js';
 import { needsAttachmentUpdate, attachmentHasAnyContent } from './seiten/model.js';
 import { clampZoom, computeZoomAtPoint, effectivePageZoom, screenPointToPage, zoomStageLayout, ZOOM_DEFAULT } from './zoom-logic.js';
 
@@ -194,7 +194,10 @@ export class PageView {
     document.execCommand('defaultParagraphSeparator', false, 'p');
     if (typeof ResizeObserver === 'function' && scroller) {
       this._scrollerResizeObserver = new ResizeObserver(() => {
-        if (this.page) this._syncZoomLayout();
+        if (this.page && this._syncZoomLayout()) {
+          this.baseInk?.redraw();
+          this.editInk?.redraw();
+        }
       });
       this._scrollerResizeObserver.observe(scroller);
     }
@@ -350,7 +353,11 @@ export class PageView {
     requestAnimationFrame(() => this._fitPage());
 
     // Stift: Grundebene (OneNote-Handschrift, nur Anzeige) + Bearbeitungsebene (Kladde-Zeichnungen)
-    this.baseInk = new InkLayer(page, { scroller: this.scroller, zoom: this.zoom });
+    this.baseInk = new InkLayer(page, {
+      scroller: this.scroller,
+      zoom: this.zoom,
+      onSizeChange: () => this._fitPage({ forceRedraw: false }),
+    });
     this.baseInk.setEnabled(false);
     try {
       this._baseInkRaw = content.inkml ? parseInkML(content.inkml) : [];
@@ -385,10 +392,10 @@ export class PageView {
     this.editInk = new InkLayer(page, {
       scroller: this.scroller,
       zoom: this.zoom,
-      onLogicalSizeChange: () => this._syncZoomLayout(),
       // Striche sind über editInk.isDirty() erfasst – nicht als Textänderung markieren
       onChange: () => { this.seiten.refresh(); this.onDirty(this.isDirty()); },
       onSelectionChange: (ids) => this.onSelectionChange(ids),
+      onSizeChange: () => this._fitPage({ forceRedraw: false }),
     });
     this.editInk.setStrokes(strokes);
     this.editInk.markSaved();
@@ -457,14 +464,24 @@ export class PageView {
   }
 
   _syncZoomLayout() {
-    if (!this.page || !this.zoomStage) return;
+    if (!this.page || !this.zoomStage) return false;
     const seitenActive = !!this.seiten?.active?.();
     const offset = this.getPageOffset();
     let cw = this._fitW || 900;
     let ch = this._fitH || 1200;
     if (!seitenActive) {
-      cw = Math.max(cw, this.editInk?._logicalW || 0, this.baseInk?._logicalW || 0);
-      ch = Math.max(ch, this.editInk?._logicalH || 0, this.baseInk?._logicalH || 0);
+      const inkContentW = Math.max(
+        2000,
+        Math.ceil((this.editInk?.getContentBounds?.().width || 0) + 300),
+        Math.ceil((this.baseInk?.getContentBounds?.().width || 0) + 300),
+      );
+      const inkContentH = Math.max(
+        3000,
+        Math.ceil((this.editInk?.getContentBounds?.().height || 0) + 300),
+        Math.ceil((this.baseInk?.getContentBounds?.().height || 0) + 300),
+      );
+      cw = Math.max(cw, inkContentW);
+      ch = Math.max(ch, inkContentH);
     }
     const layout = zoomStageLayout({
       contentWidth: cw,
@@ -476,36 +493,60 @@ export class PageView {
       zoom: this.zoom,
       endless: !seitenActive,
     });
-    this.zoomStage.style.width = `max(100%, ${layout.stageMinWidth}px)`;
-    this.zoomStage.style.height = `max(100%, ${layout.stageMinHeight}px)`;
-    this.page.style.left = `${layout.pageLeft}px`;
-    this.page.style.top = `${layout.pageTop}px`;
-    this.page.style.width = `${layout.pageWidth}px`;
-    this.page.style.minWidth = `${layout.pageWidth}px`;
-    this.page.style.minHeight = `${layout.pageHeight}px`;
+    const nextStageW = `max(100%, ${layout.stageMinWidth}px)`;
+    const nextStageH = `max(100%, ${layout.stageMinHeight}px)`;
+    const nextLeft = `${layout.pageLeft}px`;
+    const nextTop = `${layout.pageTop}px`;
+    const nextW = `${layout.pageWidth}px`;
+    const nextH = `${layout.pageHeight}px`;
+    const nextTransform = layout.zoom === 1 ? 'none' : `scale(${layout.zoom})`;
+    const changed =
+      this.zoomStage.style.width !== nextStageW ||
+      this.zoomStage.style.height !== nextStageH ||
+      this.page.style.left !== nextLeft ||
+      this.page.style.top !== nextTop ||
+      this.page.style.width !== nextW ||
+      this.page.style.minHeight !== nextH ||
+      this.page.style.transform !== nextTransform;
+
+    this.zoomStage.style.width = nextStageW;
+    this.zoomStage.style.height = nextStageH;
+    this.page.style.left = nextLeft;
+    this.page.style.top = nextTop;
+    this.page.style.width = nextW;
+    this.page.style.minWidth = nextW;
+    this.page.style.minHeight = nextH;
     this.page.style.transformOrigin = '0 0';
-    this.page.style.transform = layout.zoom === 1 ? 'none' : `scale(${layout.zoom})`;
+    this.page.style.transform = nextTransform;
     const inv = Math.min(4, Math.max(0.5, 1 / layout.zoom));
     this.page.style.setProperty('--kl-inv-zoom', String(inv));
+    return changed;
   }
 
-  _fitPage() {
+  _fitPage({ forceRedraw = true } = {}) {
     if (!this.page) return;
-    let w = 900, h = 1200;
+    const boxes = [];
     for (const el of this.contentEl.children) {
-      w = Math.max(w, el.offsetLeft + el.offsetWidth + 200);
-      h = Math.max(h, el.offsetTop + el.offsetHeight + 600);
+      boxes.push({ left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight });
     }
+    for (const ink of [this.baseInk, this.editInk]) {
+      const b = ink?.getContentBounds?.();
+      if (b) boxes.push(b);
+    }
+    let { w, h } = pageContentSize(boxes);
     if (this.seiten?.active()) {
       ({ w, h } = this.seiten.fitSize(w, h));
       const titleEl = this.titleInput?.parentElement;
       if (titleEl) w = Math.max(w, titleEl.offsetLeft + titleEl.offsetWidth + 24);
     }
+    const changed = this._fitW !== w || this._fitH !== h;
     this._fitW = w;
     this._fitH = h;
-    this._syncZoomLayout();
-    this.baseInk?.redraw();
-    this.editInk?.redraw();
+    const layoutChanged = this._syncZoomLayout();
+    if (changed || layoutChanged || forceRedraw) {
+      this.baseInk?.redraw();
+      this.editInk?.redraw();
+    }
   }
 
   _markDirty() {

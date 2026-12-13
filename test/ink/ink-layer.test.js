@@ -922,3 +922,43 @@ test('Zoom: Canvas-Auflösung (DPR * Zoom), sichtbarer Ausschnitt und Zeiger-Koo
 
   layer.destroy();
 });
+
+test('InkLayer: getContentBounds und onSizeChange wachsen mit, ohne Endlosschleife bei redraw', () => {
+  const { host, scroller } = createMockDom();
+  let sizeChanges = 0;
+  const layer = new InkLayer(host, {
+    scroller,
+    onSizeChange: () => {
+      sizeChanges++;
+      host.clientWidth = Math.max(900, Math.ceil(layer.getContentBounds().width + 200));
+      host.clientHeight = Math.max(1200, Math.ceil(layer.getContentBounds().height + 600));
+      layer.redraw();
+    },
+  });
+
+  assert.deepEqual(layer.getContentBounds(), { left: 0, top: 0, width: 0, height: 0 });
+  assert.equal(sizeChanges, 0);
+
+  // Vorhandene Striche unterhalb der Standardhöhe melden Größenänderung, ohne dirty zu markieren
+  layer.setStrokes([
+    { id: 'deep', kind: 'pen', color: '#000', width: 2, points: [{ x: 100, y: 1500, p: 0.5 }, { x: 850, y: 1800, p: 0.5 }] },
+  ]);
+  assert.equal(layer.isDirty(), false);
+  assert.equal(sizeChanges, 1);
+  assert.ok(layer.getContentBounds().width > 850 && layer.getContentBounds().height > 1800);
+  assert.ok(host.clientHeight > 2400);
+
+  // Zeichnen über die aktuelle logische Grenze hinaus löst weiteres Wachstum aus
+  const pc = host.children[2];
+  pc.dispatch('pointerdown', { pointerId: 1, pointerType: 'pen', clientX: 200, clientY: 2200, pressure: 0.5, buttons: 1 });
+  pc.dispatch('pointermove', { pointerId: 1, pointerType: 'pen', clientX: 200, clientY: 2600, pressure: 0.5, buttons: 1 });
+  pc.dispatch('pointerup', { pointerId: 1, pointerType: 'pen', clientX: 200, clientY: 2600, pressure: 0.5, buttons: 0 });
+  assert.ok(sizeChanges >= 2);
+  assert.ok(layer.getContentBounds().height > 2600);
+
+  // Rückgängig schrumpft Inhaltsgrenze wieder sauber
+  assert.equal(layer.undo(), true);
+  assert.ok(layer.getContentBounds().height < 2000);
+
+  layer.destroy();
+});

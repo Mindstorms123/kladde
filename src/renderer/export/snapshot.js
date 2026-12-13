@@ -122,9 +122,10 @@ export async function captureSnapshot(view, { inline = false, api = null } = {})
   try {
     const pr = page.getBoundingClientRect();
     const z = effectivePageZoom(page, view.zoom || 1);
+    const r3 = (n) => Math.round(n * 1000) / 1000;
     const rel = (el) => {
       const r = el.getBoundingClientRect();
-      return { left: (r.left - pr.left) / z, top: (r.top - pr.top) / z, width: r.width / z, height: r.height / z };
+      return { left: r3((r.left - pr.left) / z), top: r3((r.top - pr.top) / z), width: r3(r.width / z), height: r3(r.height / z) };
     };
 
     // Titel und Datum wie in Kladde
