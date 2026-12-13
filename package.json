@@ -11,7 +11,7 @@
   "scripts": {
     "start": "electron . --ozone-platform-hint=auto",
     "start:x11": "electron . --ozone-platform=x11",
-    "test": "node --test test/",
+    "test": "node --test \"test/**/*.test.js\"",
     "dist": "electron-builder --linux AppImage rpm deb",
     "demo": "KLADDE_DEMO=1 electron .",
     "flatpak": "bash scripts/pakete/flatpak.sh"
