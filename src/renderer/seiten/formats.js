@@ -136,6 +136,88 @@ export function contentExtent(boxes, { minWidth = 0, minHeight = 0, margin = 0 }
   return { width: Math.ceil(right), height: Math.ceil(bottom) };
 }
 
+/** Begrenzungsrechteck eines Strichs (inkl. Strichbreite mit max. Druckfaktor, für Schnitt mit Ausgabeseiten) */
+export function strokeBox(stroke) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const r = (stroke?.width || 2) * 1.75;
+  for (const p of stroke?.points || []) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (!Number.isFinite(minX)) return { left: 0, top: 0, width: 0, height: 0 };
+  return { left: minX - r, top: minY - r, width: maxX - minX + 2 * r, height: maxY - minY + 2 * r };
+}
+
+const TILE_BREAK_SEARCH_FRACTION = 0.30;
+const TILE_BREAK_MIN_GAP = 2;
+const TILE_BREAK_MIN_GOOD_GAP = 10;
+
+/**
+ * Sucht oberhalb der nominellen Seitengrenze `yStart + tileH` eine horizontale Lücke zwischen Blöcken/Strichen,
+ * damit Zeilen und Striche beim Kacheln nicht halbiert werden. Bevorzugt die tiefste ausreichend große Lücke;
+ * fällt auf den harten Schnitt zurück, falls keine Lücke im Suchfenster liegt.
+ */
+function findPageBreakY(yStart, tileH, scale, boxes, { searchFraction = TILE_BREAK_SEARCH_FRACTION } = {}) {
+  const yNom = yStart + tileH;
+  if (!boxes.length) return yNom;
+
+  const k = scale > 0 ? scale : 1;
+  const edgePad = Math.min(24, Math.max(4, 4 / k));
+  const endPad = Math.min(32, Math.max(12, 12 / k));
+
+  let crossesNom = false;
+  let maxBottomAboveNom = -Infinity;
+  let minTopBelowNom = Infinity;
+  for (const b of boxes) {
+    const top = b.top;
+    const bottom = b.top + b.height;
+    if (top < yNom && bottom > yNom) {
+      crossesNom = true;
+      break;
+    }
+    if (bottom <= yNom && bottom > maxBottomAboveNom) maxBottomAboveNom = bottom;
+    if (top >= yNom && top < minTopBelowNom) minTopBelowNom = top;
+  }
+
+  if (!crossesNom && (minTopBelowNom - yNom) >= edgePad && (minTopBelowNom - maxBottomAboveNom) >= TILE_BREAK_MIN_GOOD_GAP) {
+    return yNom;
+  }
+
+  const frac = Math.min(0.49, Math.max(0.05, searchFraction));
+  const yMin = yStart + tileH * (1 - frac);
+  const intervals = [];
+  for (const b of boxes) {
+    const s = Math.max(yMin, b.top);
+    const e = Math.min(yNom, b.top + b.height);
+    if (e > s) intervals.push([s, e]);
+  }
+  if (!intervals.length) return Math.max(yMin, yNom - endPad);
+
+  intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const gaps = [];
+  let cursor = yMin;
+  for (const [s, e] of intervals) {
+    if (s > cursor) gaps.push({ start: cursor, end: s, size: s - cursor });
+    if (e > cursor) cursor = e;
+  }
+  if (yNom > cursor) gaps.push({ start: cursor, end: yNom, size: yNom - cursor });
+
+  const valid = gaps.filter((g) => g.size >= TILE_BREAK_MIN_GAP);
+  if (!valid.length) return yNom;
+
+  const good = valid.filter((g) => g.size >= TILE_BREAK_MIN_GOOD_GAP);
+  const chosen = good.length
+    ? good.reduce((best, g) => (g.end > best.end || (g.end === best.end && g.size > best.size) ? g : best))
+    : valid.reduce((best, g) => (g.size > best.size || (g.size === best.size && g.end > best.end) ? g : best));
+
+  return Math.max((chosen.start + chosen.end) / 2, chosen.end - endPad);
+}
+
 /**
  * Ausgabeseiten berechnen.
  * @param mode 'sheets' (Blätter des Seitenmodus) | 'tiles' (auf DIN-Format aufteilen) | 'single' (eine große Seite)
@@ -143,6 +225,7 @@ export function contentExtent(boxes, { minWidth = 0, minHeight = 0, margin = 0 }
  *   layout, sheetCount (sheets),
  *   extent {width,height} (Inhaltsgröße ab 0/0; tiles/single),
  *   format, orientation, fitWidth (tiles),
+ *   blocks, strokes, boxes (optional: für intelligente Seitenumbrüche in tiles und PDF-Blätter in sheets),
  *   maxPx (single: größte Seitenkante in px, sonst Rückfall auf tiles)
  * }
  * @returns {{pages: Array<{x,y,width,height,scale,pageWidthMm?,pageHeightMm?,pageWidthPx,pageHeightPx}>, mode, fallback?:string}}
@@ -239,15 +322,41 @@ export function planOutput(mode, opts = {}) {
   const tileW = pw / scale;
   const tileH = ph / scale;
   const cols = opts.fitWidth ? 1 : Math.max(1, Math.ceil(extent.width / tileW - 1e-6));
-  const rows = Math.max(1, Math.ceil(extent.height / tileH - 1e-6));
+  const tileBoxes = [
+    ...(opts.boxes || []),
+    ...(opts.blocks || []),
+    ...(opts.strokes || []).map(strokeBox),
+  ].filter((b) => b && Number.isFinite(b.top) && Number.isFinite(b.height) && b.width > 0 && b.height > 0);
+
   const pages = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      pages.push({
-        x: c * tileW, y: r * tileH, width: tileW, height: tileH, scale,
-        pageWidthMm: mm.width, pageHeightMm: mm.height, pageWidthPx: pw, pageHeightPx: ph,
-        format, orientation, row: r, col: c,
-      });
+  let rows = 0;
+  if (!tileBoxes.length) {
+    rows = Math.max(1, Math.ceil(extent.height / tileH - 1e-6));
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        pages.push({
+          x: c * tileW, y: r * tileH, width: tileW, height: tileH, scale,
+          pageWidthMm: mm.width, pageHeightMm: mm.height, pageWidthPx: pw, pageHeightPx: ph,
+          format, orientation, row: r, col: c,
+        });
+      }
+    }
+  } else {
+    let yStart = 0;
+    while (rows === 0 || yStart < extent.height - 1e-6) {
+      const isLast = yStart + tileH >= extent.height - 1e-6;
+      const yEnd = isLast ? Math.max(yStart + tileH, extent.height) : findPageBreakY(yStart, tileH, scale, tileBoxes, opts);
+      const rowH = Math.max(1, yEnd - yStart);
+      for (let c = 0; c < cols; c++) {
+        pages.push({
+          x: c * tileW, y: yStart, width: tileW, height: rowH, scale,
+          pageWidthMm: mm.width, pageHeightMm: mm.height, pageWidthPx: pw, pageHeightPx: ph,
+          format, orientation, row: rows, col: c,
+        });
+      }
+      rows++;
+      if (isLast) break;
+      yStart = yEnd;
     }
   }
   return { mode: 'tiles', pages, rows, cols };

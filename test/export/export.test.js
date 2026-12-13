@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { buildOutputHtml, inkSvg, strokePathData, strokeBox, escapeHtml } from '../../src/renderer/export/document.js';
 import { buildXoppXml, strokeToXopp, paperToXoppStyle, xoppColor } from '../../src/renderer/export/xopp.js';
-import { planOutput, PT_PER_PX } from '../../src/renderer/seiten/formats.js';
+import { planFor } from '../../src/renderer/export/run.js';
+import { planOutput, intersects, PT_PER_PX } from '../../src/renderer/seiten/formats.js';
 import { strokeHalfWidth } from '../../src/renderer/ink/render.js';
 import { expandTarget, pdfMediaBoxes } from '../../src/main/export/logic.js';
 
@@ -230,3 +231,62 @@ test('Export im PDF-Seitenmodus: PDF je Blatt, Kritzeleien bleiben auf dem PDF, 
   const expectedY = ((300 - p0.y) * p0.scale + p0.offsetY) * PT_PER_PX;
   assert.ok(Math.abs(x0 - expectedX) < 0.05 && Math.abs(y0 - expectedY) < 0.05);
 });
+
+test('Export im Kachel-Modus mit intelligentem Seitenumbruch: HTML, PNG-Abschnitte, Papier und Xournal++', () => {
+  const tileSnap = {
+    title: 'Umbruch',
+    extent: { width: 700, height: 1500 },
+    paper: { pattern: 'lines-college' },
+    blocks: [
+      { left: 48, top: 24, width: 500, height: 60, html: '<div class="kx-titel">Umbruch</div>', kind: 'title' },
+      { left: 48, top: 960, width: 500, height: 60, html: '<div><p>Zeile oben</p></div>' },
+      { left: 48, top: 1090, width: 500, height: 70, html: '<div><p>Potenzgleichungen</p></div>' },
+    ],
+    strokes: [
+      stroke('oben', 100, 990),
+      stroke('unten', 100, 1110),
+    ],
+  };
+  const plan = planFor(tileSnap, { split: 'tiles', format: 'A4', orientation: 'portrait', fitWidth: true });
+  assert.equal(plan.mode, 'tiles');
+  assert.equal(plan.pages.length, 2);
+  const cutY = plan.pages[0].height;
+  assert.ok(cutY > 1020 && cutY < 1090, `Schnitt in Lücke (${cutY})`);
+  assert.equal(plan.pages[1].y, cutY);
+
+  // Druck-/PDF-/HTML-Ausgabe: festes A4-Papierformat, keine doppelten Blöcke/Striche, verschobener Ursprung auf Seite 2
+  const { html } = buildOutputHtml(tileSnap, plan, { media: 'print', pageNumbers: true });
+  const secs = html.split('<section').slice(1);
+  assert.equal(secs.length, 2);
+  assert.ok(secs[0].includes('Zeile oben') && !secs[0].includes('Potenzgleichungen'));
+  assert.ok(!secs[1].includes('Zeile oben') && secs[1].includes('Potenzgleichungen'));
+  assert.equal(count(secs[0], /<path /g), 1);
+  assert.equal(count(secs[1], /<path /g), 1);
+  assert.equal(count(html, /class="kx-paper"/g), 2);
+  assert.match(secs[0], /width:210mm;height:297mm/);
+  assert.match(secs[1], /width:210mm;height:297mm/);
+  assert.match(secs[1], new RegExp(`translate\\(0px,-${Math.round(cutY * 10) / 10}px\\)`));
+  assert.match(secs[1], /<div class="kx-nr">2 \/ 2<\/div>/);
+
+  // PNG-Abschnitte behalten volle A4-Pixelgröße
+  const screen = buildOutputHtml(tileSnap, plan, { media: 'screen' });
+  assert.equal(screen.sections.length, 2);
+  assert.deepEqual(screen.sections.map((s) => s.y), [0, 1123]);
+  assert.ok(screen.sections.every((s) => s.width === 794 && s.height === 1123));
+
+  // Xournal++: Strich-Filterung über variable Kachel-Rechtecke und Transformation relativ zu p.y
+  const strokesP0 = tileSnap.strokes.filter((s) => intersects(strokeBox(s), plan.pages[0]));
+  const strokesP1 = tileSnap.strokes.filter((s) => intersects(strokeBox(s), plan.pages[1]));
+  assert.deepEqual(strokesP0.map((s) => s.id), ['oben']);
+  assert.deepEqual(strokesP1.map((s) => s.id), ['unten']);
+  const xml = strokeToXopp(tileSnap.strokes[1], { dx: plan.pages[1].x, dy: plan.pages[1].y, scale: plan.pages[1].scale, ptPerPx: PT_PER_PX });
+  const m = /<stroke [^>]*>([^<]+)<\/stroke>/.exec(xml);
+  assert.ok(m);
+  const [x0, y0] = m[1].split(' ').map(Number);
+  nearPt(x0, 100 * PT_PER_PX);
+  nearPt(y0, (1110 - cutY) * PT_PER_PX);
+});
+
+function nearPt(a, b) {
+  assert.ok(Math.abs(a - b) <= 0.05, `${a} ≈ ${b}`);
+}
