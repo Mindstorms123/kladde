@@ -5,7 +5,7 @@
 // wird ein <section> in genau Papiergröße; darin liegt ein Ausschnitt der Seite („Welt“), verschoben und ggf.
 // verkleinert. Nur Blöcke/Striche, die den Ausschnitt schneiden, werden je Seite eingefügt.
 import { strokeOutline } from '../ink/render.js';
-import { normalizePaper, paperSvgMarkup, PAPER_TOP, MARGIN_X } from '../paper/patterns.js';
+import { normalizePaper, paperVectorSvgMarkup, PAPER_TOP, MARGIN_X } from '../paper/patterns.js';
 import { intersects, SHEET_PAPER_TOP, strokeBox } from '../seiten/formats.js';
 
 export { strokeBox };
@@ -95,23 +95,26 @@ export function buildOutputHtml(snap, plan, opts = {}) {
       y += Math.round(p.pageHeightPx);
     }
     const world = [];
-    const worldW = Math.ceil(Math.max(extent.width, p.x + p.width, p.x + p.pageWidthPx / (p.scale || 1)));
-    const worldH = Math.ceil(Math.max(extent.height, p.y + p.height, p.y + p.pageHeightPx / (p.scale || 1)));
+    const tilePw = p.pageWidthPx / (p.scale || 1);
+    const tilePh = p.pageHeightPx / (p.scale || 1);
+    const worldW = Math.ceil(Math.max(extent.width, p.x + p.width, p.x + tilePw));
+    const worldH = Math.ceil(Math.max(extent.height, p.y + p.height, p.y + tilePh));
     const blockSet = Array.isArray(p.blockIndices) ? new Set(p.blockIndices) : null;
     const strokeSet = Array.isArray(p.strokeIndices) ? new Set(p.strokeIndices) : null;
     const isMapped = !!p.sheetKind;
+    const paperLineWidth = 0.4 / (p.scale || 1);
     // Papier: auf PDF-Blättern kein Linienmuster; auf Notizblättern im PDF-Modus blattfüllend unverkleinert;
-    // im normalen Seitenmodus je Blatt in Seitenkoordinaten, sonst durchgehend über die ganze Seite
+    // im normalen Seitenmodus je Blatt in Seitenkoordinaten, sonst durchgehend über die ganze Seite (immer als Vektorlinien)
     let sheetPaperHtml = '';
     if (paper) {
       if (isMapped) {
         if (p.sheetKind !== 'pdf') {
-          sheetPaperHtml = `<div class="kx-paper" style="left:0;top:0;width:${r1(p.pageWidthPx)}px;height:${r1(p.pageHeightPx)}px">${paperSvgMarkup(paper, { top: SHEET_PAPER_TOP, marginX: MARGIN_X, id: `kx-muster-${i}` })}</div>`;
+          sheetPaperHtml = `<div class="kx-paper" style="left:0;top:0;width:${r1(p.pageWidthPx)}px;height:${r1(p.pageHeightPx)}px">${paperVectorSvgMarkup(paper, { width: p.pageWidthPx, height: p.pageHeightPx, top: SHEET_PAPER_TOP, marginX: MARGIN_X, lineWidth: 0.4 })}</div>`;
         }
       } else if (sheetsMode) {
-        world.push(`<div class="kx-paper" style="left:${r1(p.x)}px;top:${r1(p.y)}px;width:${r1(p.width)}px;height:${r1(p.height)}px">${paperSvgMarkup(paper, { top: i === 0 ? PAPER_TOP : SHEET_PAPER_TOP, marginX: MARGIN_X, id: `kx-muster-${i}` })}</div>`);
+        world.push(`<div class="kx-paper" style="left:${r1(p.x)}px;top:${r1(p.y)}px;width:${r1(p.width)}px;height:${r1(p.height)}px">${paperVectorSvgMarkup(paper, { width: p.width, height: p.height, top: i === 0 ? PAPER_TOP : SHEET_PAPER_TOP, marginX: MARGIN_X, lineWidth: paperLineWidth })}</div>`);
       } else {
-        world.push(`<div class="kx-paper" style="left:0;top:0;width:${worldW}px;height:${worldH}px">${paperSvgMarkup(paper, { top: PAPER_TOP, marginX: MARGIN_X, id: `kx-muster-${i}` })}</div>`);
+        world.push(`<div class="kx-paper" style="left:0;top:0;width:${worldW}px;height:${worldH}px">${paperVectorSvgMarkup(paper, { width: worldW, height: worldH, top: PAPER_TOP, marginX: MARGIN_X, clipX: p.x, clipY: p.y, clipWidth: tilePw, clipHeight: tilePh, lineWidth: paperLineWidth })}</div>`);
       }
     }
     if (content) {

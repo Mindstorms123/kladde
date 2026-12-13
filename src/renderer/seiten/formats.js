@@ -168,7 +168,7 @@ function findPageBreakY(yStart, tileH, scale, boxes, { searchFraction = TILE_BRE
 
   const k = scale > 0 ? scale : 1;
   const edgePad = Math.min(24, Math.max(4, 4 / k));
-  const endPad = Math.min(32, Math.max(12, 12 / k));
+  const endPad = Math.min(16, Math.max(6, 6 / k));
 
   let crossesNom = false;
   let maxBottomAboveNom = -Infinity;

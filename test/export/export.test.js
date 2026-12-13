@@ -43,9 +43,9 @@ test('Ausgabe-HTML für Blätter: eine Section je Blatt in mm, @page A4, nur sch
   assert.ok(secs[1].includes('kladde-res://r/x') && !secs[0].includes('kladde-res://r/x'));
   // Hintergrund-Block vor normalen Blöcken (liegt hinten)
   assert.ok(secs[0].indexOf('kl-bg') < secs[0].indexOf('Hallo'));
-  // Tinte: Strich b kreuzt nicht, liegt auf Blatt 2; Papier je Blatt
-  assert.equal(count(secs[0], /<path /g), 1);
-  assert.equal(count(secs[1], /<path /g), 1);
+  // Tinte: Strich b kreuzt nicht, liegt auf Blatt 2; Papier je Blatt (als Vektor-<path>)
+  assert.equal(count(secs[0].split('class="kx-ink"')[1] || '', /<path /g), 1);
+  assert.equal(count(secs[1].split('class="kx-ink"')[1] || '', /<path /g), 1);
   assert.match(secs[2], /fill-opacity="0.35"/, 'Textmarker halbtransparent');
   assert.equal(count(html, /class="kx-paper"/g), 3);
   assert.match(html, /<title>Test &lt;Seite&gt;<\/title>/);
@@ -260,9 +260,11 @@ test('Export im Kachel-Modus mit intelligentem Seitenumbruch: HTML, PNG-Abschnit
   assert.equal(secs.length, 2);
   assert.ok(secs[0].includes('Zeile oben') && !secs[0].includes('Potenzgleichungen'));
   assert.ok(!secs[1].includes('Zeile oben') && secs[1].includes('Potenzgleichungen'));
-  assert.equal(count(secs[0], /<path /g), 1);
-  assert.equal(count(secs[1], /<path /g), 1);
+  assert.equal(count(secs[0], /<path /g), 2);
+  assert.equal(count(secs[1], /<path /g), 2);
   assert.equal(count(html, /class="kx-paper"/g), 2);
+  assert.ok(!html.includes('<pattern') && !html.includes('crispEdges'), 'Export-Papier als echte Vektorlinien ohne <pattern>');
+  assert.match(secs[0], /stroke-width="0\.4"/);
   assert.match(secs[0], /width:210mm;height:297mm/);
   assert.match(secs[1], /width:210mm;height:297mm/);
   assert.match(secs[1], new RegExp(`translate\\(0px,-${Math.round(cutY * 10) / 10}px\\)`));

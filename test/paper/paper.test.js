@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PAPER_PATTERNS, PAPER_TOP, PX_PER_MM, normalizePaper, samePaper, paperLabel, patternTile, paperSvgMarkup, patternRows,
+  PAPER_PATTERNS, PAPER_TOP, PX_PER_MM, normalizePaper, samePaper, paperLabel, patternTile, paperSvgMarkup, paperVectorSvgMarkup, patternRows,
 } from '../../src/renderer/paper/patterns.js';
 import {
   needsInkAttachmentUpdate, attachmentHasContent, resolvePaper, loadDefaultPaper, saveDefaultPaper,
@@ -120,6 +120,21 @@ test('paperSvgMarkup: Muster, Farbe, Randlinie; leer bei „ohne“', () => {
   // Skaliert (Menü-Vorschau)
   const small = paperSvgMarkup({ pattern: 'grid-5' }, { width: 30, height: 30, top: 0, scale: 0.5, id: 'v' });
   assert.match(small, /width="9\.45" height="9\.45"/);
+});
+
+test('paperVectorSvgMarkup: reine Vektorlinien/-punkte ohne <pattern> und ohne crispEdges', () => {
+  const none = paperVectorSvgMarkup(null, { width: 200, height: 200 });
+  assert.ok(!none.includes('<path') && !none.includes('<pattern'));
+
+  for (const id of ['lines-college', 'grid-5', 'dots', 'staff', 'iso']) {
+    const svg = paperVectorSvgMarkup({ pattern: id, color: 'blue', margin: true }, { width: 300, height: 400 });
+    assert.ok(!svg.includes('<pattern'), `${id}: kein <pattern>`);
+    assert.ok(!svg.includes('crispEdges'), `${id}: kein crispEdges`);
+    assert.match(svg, /<path d="M/, `${id}: enthält Vektor-<path>`);
+    assert.match(svg, /<line x1="40" y1="100" x2="40" y2="400" stroke="#e3a3a0"/, `${id}: Randlinie als Vektor`);
+  }
+  const grid = paperVectorSvgMarkup({ pattern: 'grid-5', color: 'grey' }, { width: 794, height: 1123 });
+  assert.match(grid, /stroke="#c4c0b6" stroke-width="0\.4" stroke-opacity="0\.55"/);
 });
 
 test('needsInkAttachmentUpdate: Striche oder geändertes Papier', () => {

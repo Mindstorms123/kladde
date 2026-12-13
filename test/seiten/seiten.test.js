@@ -200,7 +200,7 @@ test('planOutput tiles: Strichbreite verhindert Knapp-Anschnitt und Bruch-Innena
 });
 
 test('planOutput tiles: tiefste gute Lücke bevorzugt, Fallback auf harten Schnitt ohne Lücke', () => {
-  // Mehrere Zeilenlücken im Suchfenster [786, 1122.5] → tiefste gute Lücke (~1060..1090) gewählt
+  // Mehrere Zeilenlücken im Suchfenster [786, 1122.5] → tiefste gute Lücke (~1050..1090) gewählt, knapp über nächstem Block
   const blocks = [
     { left: 48, top: 820, width: 400, height: 30 }, // Lücke danach: 850..890
     { left: 48, top: 890, width: 400, height: 40 }, // Lücke danach: 930..970
@@ -208,7 +208,7 @@ test('planOutput tiles: tiefste gute Lücke bevorzugt, Fallback auf harten Schni
     { left: 48, top: 1090, width: 400, height: 80 }, // kreuzt 1122.5
   ];
   const deep = planOutput('tiles', { extent: { width: 700, height: 1300 }, format: 'A4', fitWidth: true, blocks });
-  assert.ok(deep.pages[0].height > 1050 && deep.pages[0].height < 1090, `tiefste Lücke gewählt (${deep.pages[0].height})`);
+  assert.ok(deep.pages[0].height >= 1080 && deep.pages[0].height < 1090, `tiefste Lücke knapp über 1090 gewählt (${deep.pages[0].height})`);
 
   // Keine Lücke im gesamten Suchfenster → harter Schnitt bei nominaler Seitenhöhe (~1122.52)
   const wall = planOutput('tiles', {
