@@ -53,3 +53,21 @@ test('ohne eigene Client-ID gilt die mitgelieferte Registrierung (nur private Ko
   assert.equal(back.clientId, BUILTIN_CLIENT_ID);
   assert.equal(back.tenant, 'consumers');
 });
+
+test('Update-Einstellungen (skippedUpdateVersion, updateRemindAt) werden normalisiert und geprüft', () => {
+  const def = normalizeConfig({});
+  assert.equal(def.skippedUpdateVersion, '');
+  assert.equal(def.updateRemindAt, 0);
+
+  const bad = normalizeConfig({ skippedUpdateVersion: 123, updateRemindAt: -5 });
+  assert.equal(bad.skippedUpdateVersion, '');
+  assert.equal(bad.updateRemindAt, 0);
+
+  const patched = applyConfigPatch(def, { skippedUpdateVersion: ' 0.3.0 ', updateRemindAt: 1_700_000_000_000 });
+  assert.equal(patched.skippedUpdateVersion, '0.3.0');
+  assert.equal(patched.updateRemindAt, 1_700_000_000_000);
+
+  const rejected = applyConfigPatch(patched, { skippedUpdateVersion: null, updateRemindAt: Number.NaN });
+  assert.equal(rejected.skippedUpdateVersion, '0.3.0');
+  assert.equal(rejected.updateRemindAt, 1_700_000_000_000);
+});

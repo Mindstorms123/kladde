@@ -129,3 +129,31 @@ Für eine dauerhafte Umstellung bei RPM/DEB kann der Starter nach `~/.local/shar
   ```
 
 Benutzereinstellungen und lokale Zwischenspeicher liegen (je nach Installationsart) unter `~/.config/Kladde` bzw. `~/.var/app/io.github.mindstorms123.Kladde` und können bei Bedarf manuell entfernt werden.
+
+---
+
+## 7. Updates & Releases
+
+### Updates in der App
+
+- **AppImage, DEB und RPM:** Kladde prüft beim Start (kurz verzögert) sowie regelmäßig im Hintergrund gegen die GitHub Releases. Neue Versionen werden nicht automatisch heruntergeladen – bei einem Fund erscheint ein Hinweis mit den Optionen **„Jetzt aktualisieren“**, **„Später erinnern“** (nach 24 Stunden) oder **„Diese Version überspringen“**. Über **Konto → Nach Updates suchen…** lässt sich jederzeit manuell prüfen.
+  - Bei **DEB** und **RPM** fragt das System zur Paket-Installation eine Administrator-Berechtigung über `pkexec` (Polkit) ab.
+  - Ungespeicherte Notizänderungen werden vor einem Update-Neustart durch den normalen Schließ-Ablauf geschützt.
+- **Flatpak:** Im Flatpak-Paket ist das Selbst-Update deaktiviert; Aktualisierungen erfolgen regulär über `flatpak update io.github.mindstorms123.Kladde` bzw. das Software-Center.
+
+### Neuen GitHub-Release auslösen
+
+Die Pakete (`AppImage`, `rpm`, `deb`) und die Update-Metadaten (`latest-linux.yml`) werden automatisch über `.github/workflows/release.yml` gebaut und veröffentlicht, sobald ein Versions-Tag gepusht wird:
+
+1. Version in `package.json` und `package-lock.json` aktualisieren (optional auch `<releases>` in `build/io.github.mindstorms123.Kladde.metainfo.xml` ergänzen):
+   ```bash
+   npm version 0.3.0 --no-git-tag-version
+   ```
+2. Änderungen auf `main` committen und nach GitHub pushen.
+3. Passenden Tag im Format `vX.Y.Z` erstellen und pushen:
+   ```bash
+   git tag v0.3.0
+   git push origin v0.3.0
+   ```
+
+Für einen manuellen Test-Build ohne Veröffentlichung lässt sich der Workflow in GitHub Actions zusätzlich über **Run workflow** (`workflow_dispatch`) starten.

@@ -159,6 +159,7 @@
       <span id="status" class="status" aria-live="polite"></span>
       <button id="zoom-anzeige" type="button" class="zoom-anzeige versteckt" title="Zoom zurücksetzen (Strg+0)">100 %</button>
       <button id="warteschlange" class="warteschlange versteckt" title="Offline-Änderungen warten auf Übertragung">⏳ <span id="warteschlange-anzahl">0</span></button>
+      <button id="update-anzeige" type="button" class="update-anzeige versteckt" title="Update-Status anzeigen"></button>
       <button id="speichern" title="Speichern (Strg+S)" disabled>Speichern</button>
       <span id="sync-status" class="sync-status versteckt" aria-live="polite"></span>
       <button id="sync" title="Aktualisieren (F5)"><span class="sync-symbol" aria-hidden="true">⟳</span></button>
@@ -218,7 +219,9 @@
       <label class="haken"><input type="checkbox" id="auto-stift" checked> Stift automatisch erkennen (Stift nähert sich → Stiftmodus, Mausklick → Text)</label>
       <label class="haken"><input type="checkbox" id="x11"> X11 erzwingen (falls der Stiftdruck unter Wayland fehlt; startet neu)</label>
       <p id="app-info" class="klein"></p>
+      <p id="update-info" class="klein"></p>
       <div class="knoepfe">
+        <button value="updates" id="updates-knopf">Nach Updates suchen…</button>
         <button value="einrichten" id="einrichten-knopf">Client-ID ändern</button>
         <button value="abmelden" id="abmelden-knopf">Abmelden</button>
         <button value="anmelden" id="anmelden-knopf" class="primaer">Anmelden</button>
@@ -281,6 +284,30 @@
         <button value="abbrechen" formnovalidate>Abbrechen</button>
         <button value="ok" class="primaer" id="ausgabe-ok">Drucken …</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="update-dialog">
+    <form method="dialog">
+      <h2 id="update-titel">Updates</h2>
+      <p id="update-nachricht"></p>
+      <p id="update-version-info" class="klein"></p>
+      <div id="update-notes-box" class="update-notes-box" hidden>
+        <div class="update-notes-label">Änderungen</div>
+        <div id="update-notes" class="update-notes"></div>
+      </div>
+      <div id="update-fortschritt-box" class="update-fortschritt-box" hidden>
+        <progress id="update-fortschritt" max="100" value="0"></progress>
+        <div id="update-fortschritt-text" class="klein"></div>
+      </div>
+      <div id="update-fehler-box" class="update-fehler-box" hidden>
+        <p id="update-fehler-detail" class="klein"></p>
+      </div>
+      <p id="update-release-link-zeile" class="klein" hidden>
+        <a id="update-release-link" href="https://github.com/Mindstorms123/kladde/releases">Release-Seite auf GitHub öffnen</a>
+      </p>
+      <p id="update-hinweis" class="klein" hidden></p>
+      <div class="knoepfe" id="update-knoepfe"></div>
     </form>
   </dialog>
 

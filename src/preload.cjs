@@ -75,6 +75,21 @@ const makeApi = (call) => ({
     },
   },
   app: { openExternal: (url) => call('app:openExternal', url), info: () => call('app:info') },
+  updater: {
+    getState: () => call('updater:getState'),
+    check: (opts) => call('updater:check', opts),
+    download: () => call('updater:download'),
+    cancelDownload: () => call('updater:cancelDownload'),
+    skipVersion: (version) => call('updater:skipVersion', version),
+    remindLater: () => call('updater:remindLater'),
+    installOnQuit: () => call('updater:installOnQuit'),
+    installNow: () => call('updater:installNow'),
+    onState: (cb) => {
+      const fn = (_e, data) => { if (typeof cb === 'function') cb(data); };
+      ipcRenderer.on('updater:state', fn);
+      return () => ipcRenderer.removeListener('updater:state', fn);
+    },
+  },
   demo: {
     setOffline: (v) => call('demo:setOffline', v),
     getOffline: () => call('demo:getOffline'),
