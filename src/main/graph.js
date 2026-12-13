@@ -1,6 +1,7 @@
 // Zugriff auf die OneNote-Schnittstelle von Microsoft Graph
 import { net } from 'electron';
 import { getToken } from './auth.js';
+import { computeRetryDelayMs } from './export/batch-logic.js';
 
 export const GRAPH = 'https://graph.microsoft.com/v1.0';
 export const ON = `${GRAPH}/me/onenote`;
@@ -41,9 +42,8 @@ export async function request(url, { method = 'GET', headers = {}, body } = {}) 
       throw new OfflineError(e);
     }
     if (res.status === 401 && !refreshed) { refreshed = true; continue; }
-    if ([429, 503, 504].includes(res.status) && attempt < 5) {
-      const ra = Number(res.headers.get('retry-after'));
-      await pause(Number.isFinite(ra) && ra > 0 ? Math.min(ra, 60) * 1000 : 1500 * 2 ** attempt);
+    if ([429, 503, 504].includes(res.status) && attempt < 6) {
+      await pause(computeRetryDelayMs(res.headers.get('retry-after'), attempt));
       continue;
     }
     if (!res.ok) {

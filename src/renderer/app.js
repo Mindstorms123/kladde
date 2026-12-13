@@ -8,6 +8,7 @@ import { createSheetMenu } from './seiten/menu.js';
 import { resolveLayout } from './seiten/model.js';
 import { sameLayout } from './seiten/formats.js';
 import { createOutput } from './export/run.js';
+import { runBatchExport } from './export/batch.js';
 import { PageView, buildConflictCopyPayload } from './page-view.js';
 import { diffHtmlDocuments } from './patch.js';
 import { resolveFreshnessAfterLoad, decideBackgroundRefresh, planSaveBeforePatch } from './save-logic.js';
@@ -366,6 +367,13 @@ function renderTree() {
     title: s.name,
     'data-id': s.id,
     onclick: () => openSection({ id: s.id, name: s.name, notebookId }),
+    oncontextmenu: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openContextMenu(e.clientX, e.clientY, [
+        { label: 'Exportieren …', click: () => openScopeExport({ kind: 'section', id: s.id, name: s.name }) },
+      ]);
+    },
     ondragover: (e) => {
       if (!draggedPage || state.offline || s.id === state.section?.id) return;
       e.preventDefault();
@@ -382,7 +390,16 @@ function renderTree() {
     },
   });
   const group = (g, notebookId) => el('details', { open: '' },
-    el('summary', { text: g.name }),
+    el('summary', {
+      text: g.name,
+      oncontextmenu: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openContextMenu(e.clientX, e.clientY, [
+          { label: 'Exportieren …', click: () => openScopeExport({ kind: 'group', id: g.id, name: g.name }) },
+        ]);
+      },
+    }),
     el('div', { class: 'inner' },
       ...g.sections.map((s) => sectionBtn(s, notebookId)),
       ...g.groups.map((x) => group(x, notebookId))));
@@ -408,7 +425,10 @@ function renderTree() {
         title: nb.shared ? `${nb.name} (geteilt)` : nb.name,
         oncontextmenu: (e) => {
           e.preventDefault();
+          e.stopPropagation();
           openContextMenu(e.clientX, e.clientY, [
+            { label: 'Exportieren …', click: () => openScopeExport({ kind: 'notebook', id: nb.id, name: nb.name }) },
+            { separator: true },
             { label: 'Notizbuch schließen', click: () => closeNotebook(nb) },
           ]);
         },
@@ -1200,6 +1220,27 @@ const paperMenu = createPaperMenu({
 });
 // Drucken & Exportieren
 const output = createOutput({ view, api: k, status, onError: (e, was) => fehler(e, was) });
+function openScopeExport(scope) {
+  output.openScope(scope, async (chosenScope, format, options) => {
+    if (output.isBusy()) return;
+    output.setBusy(true);
+    try {
+      await runBatchExport({
+        scope: chosenScope,
+        format,
+        options,
+        tree: state.tree,
+        view,
+        activePageId: state.page?.id || null,
+        api: k,
+        status,
+        onError: (e, was) => fehler(e, was),
+      });
+    } finally {
+      output.setBusy(false);
+    }
+  });
+}
 // Menü „Seite ▾“: Seitenmodus (Blätter im DIN-Format, je Seite im Vektor-Anhang) + Drucken/Exportieren
 sheetMenu = createSheetMenu({
   button: $('#blatt-knopf'),

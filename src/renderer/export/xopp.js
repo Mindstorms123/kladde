@@ -1,11 +1,12 @@
 // Xournal++-Export (.xopp = gzip-komprimiertes XML) – reines ES-Modul (Node-testbar), gzip macht der Hauptprozess.
 //
-// Format geprüft an xournalpp/src/core/control/xojfile (SaveHandler/XmlParser/LoadHandler):
+// Format geprüft an xournalpp/src/core/control/xojfile (SaveHandler/XmlParser/LoadHandler) und Xournal++ 1.3.8:
 // - <xournal creator fileversion="4">, <page width height> in pt (1 CSS-px = 0,75 pt)
 // - <background type="solid" color="#RRGGBBAA" style="plain|ruled|lined|graph|dotted|staves|isograph"/>
-// - <background type="pdf" domain="attach" filename="bg.pdf" pageno="N"/> (pageno 1-basiert; nur die erste
-//   PDF-Seite trägt domain/filename, wie Xournal++ selbst schreibt). domain="attach" heißt: Datei liegt als
-//   "<Pfad der .xopp>.<filename>" daneben, hier also name.xopp.bg.pdf.
+// - <background type="pdf" domain="absolute" filename="<Name>.pdf" pageno="N"/>: Xournal++ 1.3.x löst einen
+//   relativen Dateinamen bei domain="absolute" relativ zum Ordner der .xopp-Datei auf (Ordnerexport: <Name>/<Name>.xopp
+//   + <Name>/<Name>.pdf, bleibt beim Verschieben des Ordners intakt). domain="attach" sucht "<Pfad der .xopp>.<filename>".
+//   Nur die erste PDF-Seite trägt domain/filename, wie Xournal++ selbst schreibt; pageno ist 1-basiert.
 // - <stroke tool="pen|highlighter" color width="w p1 … p(n-1)">x0 y0 x1 y1 …</stroke>: erste Zahl = Nennbreite,
 //   danach je Punkt außer dem letzten die tatsächliche Breite (Xournal++ speichert Breiten, nicht Druck).
 // - <image left top right bottom>Base64-PNG</image>

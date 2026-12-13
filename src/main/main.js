@@ -17,7 +17,12 @@ import { loadPageCached, patchPageAndInvalidate, markPageCacheStale } from './pa
 import * as htmlEmbed from './html-embed/index.js';
 import { HTML_SCHEME, createThrottle } from './html-embed/logic.js';
 import { renderPdf, printHtml, capturePng, MAX_PDF_PX } from './export/render.js';
-import { saveExportFiles } from './export/files.js';
+import {
+  saveExportFiles, chooseExportTarget, writeExportTarget,
+  pickExportDirectory, prepareRootDirectory, ensureExportDirectories,
+  listExistingNames, openExportFolder,
+} from './export/files.js';
+import { findExportScope, planScopeStructure, planSectionPageTargets } from './export/batch-logic.js';
 import { createUpdateManager, readPackageType } from './updater.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -584,6 +589,27 @@ function registerIpc() {
     return { type: blob.type, data: new Uint8Array(blob.data) };
   }));
   ipcMain.handle('export:save', wrap(async (req) => saveExportFiles(win, req || {})));
+  ipcMain.handle('export:chooseTarget', wrap(async (req) => chooseExportTarget(win, req || {})));
+  ipcMain.handle('export:writeTarget', wrap(async ({ target, files } = {}) => writeExportTarget(target, files || [])));
+  ipcMain.handle('export:planBatch', wrap(async ({ tree = [], scope = {} } = {}) => {
+    const fallbackTree = tree?.length ? tree : (store.readJSON('baum', 'baum')?.data || []);
+    const scopeResult = findExportScope(fallbackTree, scope);
+    if (!scopeResult) throw new Error('Zu exportierender Bereich nicht gefunden');
+    const picked = await pickExportDirectory(win, { title: `Zielordner für „${scopeResult.name}“ wählen` });
+    if (picked.canceled) return { canceled: true };
+    const root = await prepareRootDirectory(win, { parentDir: picked.dir, name: scopeResult.name });
+    if (root.canceled) return { canceled: true };
+    const structure = planScopeStructure(scopeResult, root.dir);
+    await ensureExportDirectories(structure.dirsToCreate);
+    return { canceled: false, rootDir: structure.rootDir, scopeName: root.name, sections: structure.sections };
+  }));
+  ipcMain.handle('export:planSectionPages', wrap(async ({ pages = [], sectionDir, format = 'pdf', xoppMode = 'pdf', numbered = true } = {}) => {
+    if (!sectionDir) throw new Error('Abschnittsordner fehlt');
+    const existingNames = listExistingNames(sectionDir);
+    return planSectionPageTargets(pages, sectionDir, { format, xoppMode, numbered, existingNames });
+  }));
+  ipcMain.handle('export:openFolder', wrap(async (dirPath) => openExportFolder(dirPath)));
+  ipcMain.handle('export:setBusy', wrap(async (busy) => { sync.setExportBusy(!!busy); return null; }));
 
   ipcMain.handle('app:openExternal', wrap(async (url) => openExternal(url)));
   ipcMain.handle('app:info', wrap(async () => ({

@@ -1,5 +1,6 @@
 // Reine Hilfsfunktionen für Export im Hauptprozess (ohne Electron, Node-testbar).
 import path from 'node:path';
+import { sanitizeFilename } from '../filename.js';
 
 /**
  * Zielnamen für Begleitdateien aus einem Muster bilden.
@@ -13,6 +14,44 @@ export function expandTarget(chosen, pattern) {
   const resolved = path.resolve(p);
   if (path.dirname(resolved) !== path.resolve(dir)) throw new Error('Ungültiger Zielname');
   return resolved;
+}
+
+/**
+ * Findet einen noch nicht belegten Namen im Zielordner (`name`, `name (2)`, `name (3)`, …).
+ */
+export function nextAvailableName(stem, existsFn, { ext = '' } = {}) {
+  const cleanStem = sanitizeFilename(stem, 'export');
+  if (!existsFn(`${cleanStem}${ext}`)) return cleanStem;
+  for (let i = 2; i < 10000; i++) {
+    const candidate = `${cleanStem} (${i})`;
+    if (!existsFn(`${candidate}${ext}`)) return candidate;
+  }
+  return `${cleanStem} (${Date.now()})`;
+}
+
+/**
+ * Berechnet Zielordner und Dateipfad für einen Xournal++-Ordnerexport (`<Name>/<Name>.xopp`).
+ * Gibt außerdem `uniqueStem` zurück, falls `<parent>/<Name>` bereits existiert.
+ */
+export function planXoppFolderTarget(chosenPath, existsFn = () => false) {
+  const parentDir = path.dirname(chosenPath);
+  const ext = path.extname(chosenPath);
+  const rawStem = ext ? path.basename(chosenPath, ext) : path.basename(chosenPath);
+  const stem = sanitizeFilename(rawStem, 'export');
+  const dir = path.join(parentDir, stem);
+  const exists = !!existsFn(dir);
+  const uniqueStem = exists ? nextAvailableName(stem, (name) => existsFn(path.join(parentDir, name))) : stem;
+  const uniqueDir = path.join(parentDir, uniqueStem);
+  return {
+    parentDir,
+    stem,
+    dir,
+    chosen: path.join(dir, `${stem}.xopp`),
+    exists,
+    uniqueStem,
+    uniqueDir,
+    uniqueChosen: path.join(uniqueDir, `${uniqueStem}.xopp`),
+  };
 }
 
 /** Seitengrößen aus einem PDF lesen (MediaBox je Seite in Reihenfolge, Chromium/Skia-PDFs sind unkomprimiert genug) */
