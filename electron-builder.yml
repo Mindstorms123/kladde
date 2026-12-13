@@ -5,6 +5,12 @@ directories:
   buildResources: build
   output: dist
 
+publish:
+  provider: github
+  owner: Mindstorms123
+  repo: kladde
+  releaseType: release
+
 # Nur Laufzeitdateien und Produktiv-Abhängigkeiten (node_modules werden von
 # electron-builder automatisch auf dependencies aus package.json gefiltert).
 files:
