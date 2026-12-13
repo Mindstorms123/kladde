@@ -17,8 +17,9 @@ import { isHtmlBoxDataId } from './html-embed/logic.js';
 import { PaperLayer } from './paper/layer.js';
 import { normalizePaper, samePaper } from './paper/patterns.js';
 import { SeitenController } from './seiten/controller.js';
-import { normalizeLayout } from './seiten/formats.js';
+import { normalizeLayout, pageContentSize } from './seiten/formats.js';
 import { needsAttachmentUpdate, attachmentHasAnyContent } from './seiten/model.js';
+import { clampZoom, computeZoomAtPoint, effectivePageZoom, screenPointToPage, zoomStageLayout, ZOOM_DEFAULT } from './zoom-logic.js';
 
 const RES_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
 const SAFE_HREF = /^(https?:|mailto:|onenote:)/i;
@@ -165,6 +166,7 @@ export class PageView {
     onStatus = () => {},
     onConfirm = async () => true,
     onChoose = null,
+    onZoomChange = () => {},
   } = {}) {
     this.scroller = scroller;
     this.onDirty = onDirty;
@@ -173,10 +175,15 @@ export class PageView {
     this.onAttachmentOpen = onAttachmentOpen;
     this.onAttachmentSaveAs = onAttachmentSaveAs;
     this.onAttachmentMenu = onAttachmentMenu;
+    this.onZoomChange = onZoomChange;
     this.mode = 'text';
     this.autoPen = true;
     this.tool = { kind: 'pen', color: '#1d2a44', width: 2.2 };
+    this.zoom = ZOOM_DEFAULT;
+    this.zoomStage = null;
     this.page = null;
+    this._fitW = 900;
+    this._fitH = 1200;
     this._dirtyText = false;
     this._hasOfflineInk = false;
     this.media = new MediaController(this, { onStatus, onConfirm, onMenu });
@@ -185,6 +192,15 @@ export class PageView {
     // Seitenmodus (Blätter im DIN-Format) – Logik in seiten/
     this.seiten = new SeitenController(this, { onChange: () => this.onDirty(this.isDirty()) });
     document.execCommand('defaultParagraphSeparator', false, 'p');
+    if (typeof ResizeObserver === 'function' && scroller) {
+      this._scrollerResizeObserver = new ResizeObserver(() => {
+        if (this.page && this._syncZoomLayout()) {
+          this.baseInk?.redraw();
+          this.editInk?.redraw();
+        }
+      });
+      this._scrollerResizeObserver.observe(scroller);
+    }
   }
 
   clear() {
@@ -200,6 +216,7 @@ export class PageView {
     this.paper = this._paperBase = null;
     this._paperDirty = false;
     this.scroller.replaceChildren();
+    this.zoomStage = null;
     this.page = null;
     this._baseInkRaw = [];
     this._dirtyText = false;
@@ -252,7 +269,11 @@ export class PageView {
     contentEl.className = 'kl-content';
     contentEl.append(...[...body.childNodes]);
     page.append(titleBox, contentEl);
-    this.scroller.append(page);
+    const zoomStage = document.createElement('div');
+    zoomStage.className = 'kl-zoom-buehne';
+    zoomStage.append(page);
+    this.scroller.append(zoomStage);
+    this.zoomStage = zoomStage;
     this.page = page;
     this.contentEl = contentEl;
 
@@ -332,7 +353,11 @@ export class PageView {
     requestAnimationFrame(() => this._fitPage());
 
     // Stift: Grundebene (OneNote-Handschrift, nur Anzeige) + Bearbeitungsebene (Kladde-Zeichnungen)
-    this.baseInk = new InkLayer(page, { scroller: this.scroller });
+    this.baseInk = new InkLayer(page, {
+      scroller: this.scroller,
+      zoom: this.zoom,
+      onSizeChange: () => this._fitPage({ forceRedraw: false }),
+    });
     this.baseInk.setEnabled(false);
     try {
       this._baseInkRaw = content.inkml ? parseInkML(content.inkml) : [];
@@ -366,9 +391,11 @@ export class PageView {
     }
     this.editInk = new InkLayer(page, {
       scroller: this.scroller,
+      zoom: this.zoom,
       // Striche sind über editInk.isDirty() erfasst – nicht als Textänderung markieren
       onChange: () => { this.seiten.refresh(); this.onDirty(this.isDirty()); },
       onSelectionChange: (ids) => this.onSelectionChange(ids),
+      onSizeChange: () => this._fitPage({ forceRedraw: false }),
     });
     this.editInk.setStrokes(strokes);
     this.editInk.markSaved();
@@ -376,20 +403,150 @@ export class PageView {
     this.editInk.setTool(this.tool);
     this.seiten.attach(page, { layout: layoutNow, layoutBase: this._layoutBaseOnOpen });
     this.setMode(this.mode);
+    this._fitPage();
   }
 
-  _fitPage() {
-    if (!this.page) return;
-    let w = 900, h = 1200;
-    for (const el of this.contentEl.children) {
-      w = Math.max(w, el.offsetLeft + el.offsetWidth + 200);
-      h = Math.max(h, el.offsetTop + el.offsetHeight + 600);
+  getZoom() { return this.zoom; }
+
+  getPageOffset() {
+    const seitenActive = !!this.seiten?.active?.();
+    const seitenPdf = !!this.seiten?.isMapped?.();
+    return {
+      left: seitenActive ? 32 : 0,
+      top: seitenPdf ? 108 : (seitenActive ? 24 : 0),
+    };
+  }
+
+  setZoom(targetZoom, { clientX = null, clientY = null, deferInk = false } = {}) {
+    const nextZoom = clampZoom(targetZoom);
+    if (!this.page || !this.scroller) {
+      const changed = Math.abs(nextZoom - this.zoom) >= 1e-6;
+      this.zoom = nextZoom;
+      if (changed) this.onZoomChange(this.zoom);
+      return changed;
     }
-    if (this.seiten?.active()) ({ w, h } = this.seiten.fitSize(w, h));
-    this.page.style.minWidth = `${w}px`;
-    this.page.style.minHeight = `${h}px`;
-    this.baseInk?.redraw();
-    this.editInk?.redraw();
+    const sr = this.scroller.getBoundingClientRect();
+    const hasAnchor = Number.isFinite(clientX) && Number.isFinite(clientY) && sr.width > 0 && sr.height > 0;
+    const anchorX = hasAnchor
+      ? clientX - sr.left - (this.scroller.clientLeft || 0)
+      : (this.scroller.clientWidth || sr.width || 0) / 2;
+    const anchorY = hasAnchor
+      ? clientY - sr.top - (this.scroller.clientTop || 0)
+      : (this.scroller.clientHeight || sr.height || 0) / 2;
+
+    const res = computeZoomAtPoint({
+      currentZoom: this.zoom,
+      targetZoom: nextZoom,
+      anchorX,
+      anchorY,
+      scrollLeft: this.scroller.scrollLeft || 0,
+      scrollTop: this.scroller.scrollTop || 0,
+    });
+    if (!res.changed) return false;
+
+    this.zoom = res.zoom;
+    this._syncZoomLayout();
+    this.scroller.scrollLeft = res.scrollLeft;
+    this.scroller.scrollTop = res.scrollTop;
+    this.baseInk?.setZoom?.(this.zoom, { immediate: !deferInk });
+    this.editInk?.setZoom?.(this.zoom, { immediate: !deferInk });
+    this.onZoomChange(this.zoom);
+    return true;
+  }
+
+  zoomBy(factor, opts = {}) {
+    if (!Number.isFinite(factor) || factor <= 0) return false;
+    return this.setZoom(this.zoom * factor, opts);
+  }
+
+  resetZoom(opts = {}) {
+    return this.setZoom(ZOOM_DEFAULT, opts);
+  }
+
+  _syncZoomLayout() {
+    if (!this.page || !this.zoomStage) return false;
+    const seitenActive = !!this.seiten?.active?.();
+    const offset = this.getPageOffset();
+    let cw = this._fitW || 900;
+    let ch = this._fitH || 1200;
+    if (!seitenActive) {
+      const inkContentW = Math.max(
+        2000,
+        Math.ceil((this.editInk?.getContentBounds?.().width || 0) + 300),
+        Math.ceil((this.baseInk?.getContentBounds?.().width || 0) + 300),
+      );
+      const inkContentH = Math.max(
+        3000,
+        Math.ceil((this.editInk?.getContentBounds?.().height || 0) + 300),
+        Math.ceil((this.baseInk?.getContentBounds?.().height || 0) + 300),
+      );
+      cw = Math.max(cw, inkContentW);
+      ch = Math.max(ch, inkContentH);
+    }
+    const layout = zoomStageLayout({
+      contentWidth: cw,
+      contentHeight: ch,
+      viewportWidth: this.scroller?.clientWidth || 0,
+      viewportHeight: this.scroller?.clientHeight || 0,
+      offsetLeft: offset.left,
+      offsetTop: offset.top,
+      zoom: this.zoom,
+      endless: !seitenActive,
+    });
+    const nextStageW = `max(100%, ${layout.stageMinWidth}px)`;
+    const nextStageH = `max(100%, ${layout.stageMinHeight}px)`;
+    const nextLeft = `${layout.pageLeft}px`;
+    const nextTop = `${layout.pageTop}px`;
+    const nextW = `${layout.pageWidth}px`;
+    const nextH = `${layout.pageHeight}px`;
+    const nextTransform = layout.zoom === 1 ? 'none' : `scale(${layout.zoom})`;
+    const changed =
+      this.zoomStage.style.width !== nextStageW ||
+      this.zoomStage.style.height !== nextStageH ||
+      this.page.style.left !== nextLeft ||
+      this.page.style.top !== nextTop ||
+      this.page.style.width !== nextW ||
+      this.page.style.minHeight !== nextH ||
+      this.page.style.transform !== nextTransform;
+
+    this.zoomStage.style.width = nextStageW;
+    this.zoomStage.style.height = nextStageH;
+    this.page.style.left = nextLeft;
+    this.page.style.top = nextTop;
+    this.page.style.width = nextW;
+    this.page.style.minWidth = nextW;
+    this.page.style.minHeight = nextH;
+    this.page.style.transformOrigin = '0 0';
+    this.page.style.transform = nextTransform;
+    const inv = Math.min(4, Math.max(0.5, 1 / layout.zoom));
+    this.page.style.setProperty('--kl-inv-zoom', String(inv));
+    return changed;
+  }
+
+  _fitPage({ forceRedraw = true } = {}) {
+    if (!this.page) return;
+    const boxes = [];
+    for (const el of this.contentEl.children) {
+      boxes.push({ left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight });
+    }
+    for (const ink of [this.baseInk, this.editInk]) {
+      const b = ink?.getContentBounds?.();
+      if (b) boxes.push(b);
+    }
+    let { w, h } = pageContentSize(boxes);
+    if (this.seiten?.active()) {
+      ({ w, h } = this.seiten.fitSize(w, h));
+      const titleEl = this.titleInput?.parentElement;
+      if (titleEl) w = Math.max(w, titleEl.offsetLeft + titleEl.offsetWidth + 24);
+    }
+    const changed = this._fitW !== w || this._fitH !== h;
+    this._fitW = w;
+    this._fitH = h;
+    const layoutChanged = this._syncZoomLayout();
+    if (changed || layoutChanged || forceRedraw) {
+      this.baseInk?.redraw();
+      this.editInk?.redraw();
+    }
   }
 
   _markDirty() {
@@ -508,8 +665,10 @@ export class PageView {
     // Klick auf freie Fläche → neuer Textblock an dieser Stelle
     if ((e.target === this.contentEl || e.target === this.page) && !this.media?.consumeJustDeselected?.()) {
       const r = this.page.getBoundingClientRect();
-      let left = Math.max(0, e.clientX - r.left);
-      let top = Math.max(0, e.clientY - r.top);
+      const z = effectivePageZoom(this.page, this.zoom);
+      let { x: left, y: top } = screenPointToPage(e.clientX, e.clientY, r, z);
+      left = Math.max(0, left);
+      top = Math.max(0, top);
       if (this.seiten?.isMapped?.()) {
         ({ x: left, y: top } = this.seiten.viewToPage(left, top));
         left = Math.max(0, left);

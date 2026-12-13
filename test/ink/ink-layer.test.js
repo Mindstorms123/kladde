@@ -876,3 +876,89 @@ test('InkLayer: arrows on older lines (no time window), 3-stroke arrows, double 
 
   layer.destroy();
 });
+
+test('Zoom: Canvas-Auflösung (DPR * Zoom), sichtbarer Ausschnitt und Zeiger-Koordinatenumrechnung', () => {
+  const { host, doc } = createMockDom();
+  const scroller = doc.createElement('div');
+  scroller.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 });
+  const layer = new InkLayer(host, { scroller });
+
+  // Bei 100 % und DPR 2: Backing-Canvas = cssW * 2
+  const baseCanvasW = layer._mainCanvas.width;
+  const baseCssW = layer._canvasCssW;
+  assert.equal(baseCanvasW, baseCssW * 2);
+
+  // Hineinzoomen auf 300 %: kleinere logische Kachel, aber DPR * 3 = 6x Backing-Auflösung
+  layer.setZoom(3, { immediate: true });
+  assert.equal(layer._canvasDpr, 6);
+  assert.equal(layer._mainCanvas.width, Math.round(layer._canvasCssW * 6));
+
+  // Herauszoomen auf 50 %: sichtbarer logischer Ausschnitt verdoppelt sich (800 / 0.5 = 1600)
+  layer.setZoom(0.5, { immediate: true });
+  assert.equal(layer._canvasDpr, 1); // dpr 2 * 0.5 = 1
+  const vis = layer._getVisibleContentRect();
+  assert.equal(vis.right, 1600);
+  assert.equal(vis.bottom, 1200);
+
+  // Zeigereingabe bei simuliertem CSS-Scale (getBoundingClientRect liefert 2× Größe)
+  layer.setZoom(2, { immediate: true });
+  const preview = layer._previewCanvas;
+  preview.getBoundingClientRect = () => ({
+    left: layer._canvasLeft * 2,
+    top: layer._canvasTop * 2,
+    width: layer._canvasCssW * 2,
+    height: layer._canvasCssH * 2,
+    right: (layer._canvasLeft + layer._canvasCssW) * 2,
+    bottom: (layer._canvasTop + layer._canvasCssH) * 2,
+  });
+  preview.dispatch('pointerdown', { pointerId: 1, pointerType: 'pen', button: 0, buttons: 1, clientX: 200, clientY: 160, pressure: 0.5 });
+  preview.dispatch('pointerup', { pointerId: 1, pointerType: 'pen', button: 0, buttons: 0, clientX: 400, clientY: 320, pressure: 0.5 });
+  const strokes = layer.getStrokes();
+  assert.equal(strokes.length, 1);
+  assert.equal(strokes[0].points[0].x, 100);
+  assert.equal(strokes[0].points[0].y, 80);
+  assert.equal(strokes[0].points[1].x, 200);
+  assert.equal(strokes[0].points[1].y, 160);
+
+  layer.destroy();
+});
+
+test('InkLayer: getContentBounds und onSizeChange wachsen mit, ohne Endlosschleife bei redraw', () => {
+  const { host, scroller } = createMockDom();
+  let sizeChanges = 0;
+  const layer = new InkLayer(host, {
+    scroller,
+    onSizeChange: () => {
+      sizeChanges++;
+      host.clientWidth = Math.max(900, Math.ceil(layer.getContentBounds().width + 200));
+      host.clientHeight = Math.max(1200, Math.ceil(layer.getContentBounds().height + 600));
+      layer.redraw();
+    },
+  });
+
+  assert.deepEqual(layer.getContentBounds(), { left: 0, top: 0, width: 0, height: 0 });
+  assert.equal(sizeChanges, 0);
+
+  // Vorhandene Striche unterhalb der Standardhöhe melden Größenänderung, ohne dirty zu markieren
+  layer.setStrokes([
+    { id: 'deep', kind: 'pen', color: '#000', width: 2, points: [{ x: 100, y: 1500, p: 0.5 }, { x: 850, y: 1800, p: 0.5 }] },
+  ]);
+  assert.equal(layer.isDirty(), false);
+  assert.equal(sizeChanges, 1);
+  assert.ok(layer.getContentBounds().width > 850 && layer.getContentBounds().height > 1800);
+  assert.ok(host.clientHeight > 2400);
+
+  // Zeichnen über die aktuelle logische Grenze hinaus löst weiteres Wachstum aus
+  const pc = host.children[2];
+  pc.dispatch('pointerdown', { pointerId: 1, pointerType: 'pen', clientX: 200, clientY: 2200, pressure: 0.5, buttons: 1 });
+  pc.dispatch('pointermove', { pointerId: 1, pointerType: 'pen', clientX: 200, clientY: 2600, pressure: 0.5, buttons: 1 });
+  pc.dispatch('pointerup', { pointerId: 1, pointerType: 'pen', clientX: 200, clientY: 2600, pressure: 0.5, buttons: 0 });
+  assert.ok(sizeChanges >= 2);
+  assert.ok(layer.getContentBounds().height > 2600);
+
+  // Rückgängig schrumpft Inhaltsgrenze wieder sauber
+  assert.equal(layer.undo(), true);
+  assert.ok(layer.getContentBounds().height < 2000);
+
+  layer.destroy();
+});

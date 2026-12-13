@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DIN_A, FORMATS, PX_PER_MM, sheetSizeMm, sheetSizePx, normalizeLayout, sameLayout, layoutLabel, sheetRects, sheetIndexAt,
-  sheetsForContent, contentIssues, sheetIsEmpty, contentExtent, planOutput, intersects, MAX_SHEETS,
+  sheetsForContent, contentIssues, sheetIsEmpty, contentExtent, pageContentSize, planOutput, intersects, strokeBox, MAX_SHEETS,
 } from '../../src/renderer/seiten/formats.js';
 import {
   needsAttachmentUpdate, attachmentHasAnyContent, resolveLayout, loadDefaultLayout, saveDefaultLayout,
@@ -100,6 +100,27 @@ test('contentExtent beginnt immer bei 0/0', () => {
   assert.deepEqual(contentExtent([], { minWidth: 5, minHeight: 7 }), { width: 5, height: 7 });
 });
 
+test('pageContentSize berücksichtigt Textblöcke und Strich-Grenzen mit Rand', () => {
+  assert.deepEqual(pageContentSize([]), { w: 900, h: 1200 });
+  assert.deepEqual(pageContentSize([{ left: 0, top: 0, width: 0, height: 0 }]), { w: 900, h: 1200 });
+  // Nur Strich weit unten/rechts lässt Blattfläche mitwachsen
+  assert.deepEqual(
+    pageContentSize([
+      { left: 48, top: 100, width: 400, height: 80 },
+      { left: 0, top: 0, width: 850, height: 1500 },
+    ]),
+    { w: 1050, h: 2100 },
+  );
+  // Textblock weiter unten als Striche bleibt maßgeblich
+  assert.deepEqual(
+    pageContentSize([
+      { left: 48, top: 1600, width: 500, height: 200 },
+      { left: 0, top: 0, width: 400, height: 800 },
+    ]),
+    { w: 900, h: 2400 },
+  );
+});
+
 test('planOutput sheets: eine Seite je Blatt in exakter DIN-Größe', () => {
   const p = planOutput('sheets', { layout: { format: 'A4', sheets: 3 } });
   assert.equal(p.mode, 'sheets');
@@ -138,6 +159,88 @@ test('planOutput tiles: auf Breite verkleinern oder in Originalgröße nebeneina
   // Kacheln decken den Inhalt lückenlos ab
   const last = orig.pages[orig.pages.length - 1];
   assert.ok(last.x + last.width >= 1588 && last.y + last.height >= 2000);
+});
+
+test('planOutput tiles: intelligente Seitenumbrüche durch Lücke, kein Schnitt durch Strich oder Block', () => {
+  const hLine = (id, y0, y1, width = 2) => ({
+    id, kind: 'pen', width,
+    points: [{ x: 60, y: y0, p: 0.5 }, { x: 240, y: y1, p: 0.5 }],
+  });
+  // Überschrift/Strich überquert die nominelle A4-Grenze (~1122.5 px), darüber liegt eine Lücke [1030, 1085]
+  const blocks = [
+    { left: 48, top: 80, width: 500, height: 950 }, // 80..1030
+    { left: 48, top: 1090, width: 500, height: 60 }, // 1090..1150 (kreuzt 1122.5)
+  ];
+  const strokes = [
+    hLine('oberhalb', 980, 1020),
+    hLine('ueberschrift', 1095, 1145),
+    hLine('unten', 1300, 1340),
+  ];
+  const p = planOutput('tiles', { extent: { width: 700, height: 1500 }, format: 'A4', fitWidth: true, blocks, strokes });
+  assert.equal(p.pages.length, 2);
+  // Schnitt in der Lücke (1030 < yCut < 1090), nicht bei 1122.5
+  assert.ok(p.pages[0].height > 1030 && p.pages[0].height < 1090, `erwartet Schnitt in [1030, 1090], war ${p.pages[0].height}`);
+  assert.equal(p.pages[1].y, p.pages[0].height, 'Seite 2 beginnt genau an der Schnittlinie');
+  assert.equal(p.pages[0].pageWidthMm, 210);
+  assert.equal(p.pages[0].pageHeightMm, 297);
+  assert.equal(p.pages[1].pageHeightMm, 297);
+  // Kein Block und kein Strich wird auf beiden Seiten geschnitten
+  for (const b of blocks) {
+    const hits = p.pages.filter((pg) => intersects(b, pg));
+    assert.equal(hits.length, 1, `Block [${b.top}..${b.top + b.height}] nur auf einer Seite`);
+  }
+  for (const s of strokes) {
+    const hits = p.pages.filter((pg) => intersects(strokeBox(s), pg));
+    assert.equal(hits.length, 1, `Strich ${s.id} nur auf einer Seite`);
+  }
+});
+
+test('planOutput tiles: Strichbreite verhindert Knapp-Anschnitt und Bruch-Innenabstand wird übersprungen', () => {
+  // Bruch "3/2" an der nominellen Grenze (~1122.5): zwischen Zähler und Bruchstrich nur 4 px Spalt,
+  // oberhalb des Bruchs eine 35-px-Zeilenlücke [1045, 1080].
+  const strokes = [
+    { id: 'vorher', kind: 'pen', width: 2, points: [{ x: 100, y: 1010, p: 0.5 }, { x: 200, y: 1040, p: 0.5 }] },
+    // Bruch-Zähler "3": strokeBox bis ~1109.5
+    { id: 'zaehler', kind: 'pen', width: 2, points: [{ x: 100, y: 1084, p: 0.5 }, { x: 120, y: 1106, p: 0.5 }] },
+    // Bruchstrich: strokeBox von ~1113.5..1120.5 (4 px Spalt unter Zähler)
+    { id: 'bruchstrich', kind: 'pen', width: 2, points: [{ x: 96, y: 1117, p: 0.5 }, { x: 124, y: 1117, p: 0.5 }] },
+    // Nenner "2": kreuzt 1122.5
+    { id: 'nenner', kind: 'pen', width: 2, points: [{ x: 100, y: 1121, p: 0.5 }, { x: 120, y: 1145, p: 0.5 }] },
+    // Textmarker mit großer Strichbreite (r = 12 * 1.75 = 21 px): Punkte bei 2230, ragt über 2245
+    { id: 'breit', kind: 'highlighter', width: 12, points: [{ x: 100, y: 2230, p: 0.5 }, { x: 300, y: 2230, p: 0.5 }] },
+  ];
+  const p = planOutput('tiles', { extent: { width: 700, height: 2400 }, format: 'A4', fitWidth: true, strokes });
+  assert.ok(p.pages.length >= 2);
+  // Schnitt oberhalb des gesamten Bruchs (vor Zähler bei ~1080, nicht zwischen Zähler und Bruchstrich)
+  const cut0 = p.pages[0].height;
+  assert.ok(cut0 > 1043 && cut0 < 1081, `Bruch bleibt zusammen auf Seite 2 (cut=${cut0})`);
+  assert.equal(intersects(strokeBox(strokes[1]), p.pages[0]), false);
+  assert.equal(intersects(strokeBox(strokes[1]), p.pages[1]), true);
+  assert.equal(intersects(strokeBox(strokes[2]), p.pages[1]), true);
+  assert.equal(intersects(strokeBox(strokes[3]), p.pages[1]), true);
+});
+
+test('planOutput tiles: tiefste gute Lücke bevorzugt, Fallback auf harten Schnitt ohne Lücke', () => {
+  // Mehrere Zeilenlücken im Suchfenster [786, 1122.5] → tiefste gute Lücke (~1050..1090) gewählt, knapp über nächstem Block
+  const blocks = [
+    { left: 48, top: 820, width: 400, height: 30 }, // Lücke danach: 850..890
+    { left: 48, top: 890, width: 400, height: 40 }, // Lücke danach: 930..970
+    { left: 48, top: 970, width: 400, height: 80 }, // Lücke danach: 1050..1090
+    { left: 48, top: 1090, width: 400, height: 80 }, // kreuzt 1122.5
+  ];
+  const deep = planOutput('tiles', { extent: { width: 700, height: 1300 }, format: 'A4', fitWidth: true, blocks });
+  assert.ok(deep.pages[0].height >= 1080 && deep.pages[0].height < 1090, `tiefste Lücke knapp über 1090 gewählt (${deep.pages[0].height})`);
+
+  // Keine Lücke im gesamten Suchfenster → harter Schnitt bei nominaler Seitenhöhe (~1122.52)
+  const wall = planOutput('tiles', {
+    extent: { width: 700, height: 1500 },
+    format: 'A4',
+    fitWidth: true,
+    blocks: [{ left: 48, top: 700, width: 500, height: 600 }],
+  });
+  assert.equal(wall.pages.length, 2);
+  near(wall.pages[0].height, wall.pages[0].pageHeightPx, 0.01);
+  near(wall.pages[1].y, wall.pages[0].pageHeightPx, 0.01);
 });
 
 test('planOutput single: eine riesige Seite, über der Grenze Rückfall auf A4-Teilung', () => {

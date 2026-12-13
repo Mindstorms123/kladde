@@ -165,6 +165,145 @@ export function paperSvgMarkup(paper, { width = '100%', height = '100%', top = P
     + '</svg>';
 }
 
+function clipLineToBox(a, b, x0, y0, x1, y1) {
+  let tx0 = x0;
+  let tx1 = x1;
+  if (b > 0) {
+    tx0 = Math.max(tx0, (y0 - a) / b);
+    tx1 = Math.min(tx1, (y1 - a) / b);
+  } else if (b < 0) {
+    tx0 = Math.max(tx0, (y1 - a) / b);
+    tx1 = Math.min(tx1, (y0 - a) / b);
+  } else if (a < y0 || a > y1) {
+    return '';
+  }
+  if (tx1 <= tx0 + 0.01) return '';
+  return `M${r2(tx0)} ${r2(a + b * tx0)}L${r2(tx1)} ${r2(a + b * tx1)}`;
+}
+
+/**
+ * Vektor-SVG des Papiers für Druck-/PDF-/Bild-Export: echte Vektorlinien/-punkte (<path>) statt <pattern>,
+ * damit Chromium beim PDF-Export keine Rasterkacheln erzeugt. Feine, dezente Haarlinien ohne crispEdges.
+ * @param paper Einstellung (normalizePaper)
+ * @param opts {
+ *   width, height (SVG-Ausdehnung in px),
+ *   top (Musterbeginn in SVG-Koordinaten), marginX,
+ *   clipX, clipY, clipWidth, clipHeight (optional: sichtbarer Ausschnitt),
+ *   lineWidth (Standard 0.4 CSS-px ≈ 0.30 pt), opacity (Standard nach Farbe aufgehellt)
+ * }
+ */
+export function paperVectorSvgMarkup(paper, {
+  width = 1, height = 1, top = PAPER_TOP, marginX = MARGIN_X,
+  clipX = 0, clipY = 0, clipWidth = width, clipHeight = height,
+  lineWidth = 0.4, opacity = null,
+} = {}) {
+  const p = normalizePaper(paper);
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  const size = `width="${r2(w)}" height="${r2(h)}" viewBox="0 0 ${r2(w)} ${r2(h)}"`;
+  if (!p) return `<svg xmlns="http://www.w3.org/2000/svg" ${size} aria-hidden="true"></svg>`;
+
+  const info = patternInfo(p.pattern);
+  const tile = patternTile(p.pattern);
+  const col = colorInfo(p.color);
+  const lineOpacity = opacity ?? (p.color === 'light' ? 0.85 : 0.55);
+  const x0 = Math.max(0, clipX);
+  const x1 = Math.min(w, clipX + clipWidth);
+  const y0 = Math.max(0, clipY);
+  const y1 = Math.min(h, clipY + clipHeight);
+  const yStart = Math.max(y0, top);
+  const s = info.step;
+
+  let linePath = '';
+  let dotPath = '';
+  if (x1 > x0 && y1 > yStart) {
+    if (info.kind === 'lines') {
+      const first = top + s;
+      const start = Math.max(0, Math.ceil((yStart - first) / s));
+      for (let i = start; ; i++) {
+        const y = first + i * s;
+        if (y > y1) break;
+        linePath += `M${r2(x0)} ${r2(y)}H${r2(x1)}`;
+      }
+    } else if (info.kind === 'grid') {
+      const startX = Math.max(0, Math.ceil(x0 / s));
+      for (let i = startX; ; i++) {
+        const x = i * s;
+        if (x > x1) break;
+        linePath += `M${r2(x)} ${r2(yStart)}V${r2(y1)}`;
+      }
+      const startY = Math.max(0, Math.ceil((yStart - top) / s));
+      for (let i = startY; ; i++) {
+        const y = top + i * s;
+        if (y > y1) break;
+        linePath += `M${r2(x0)} ${r2(y)}H${r2(x1)}`;
+      }
+    } else if (info.kind === 'dots') {
+      const r = r2(Math.max(0.45, lineWidth * 1.9));
+      const startX = Math.max(0, Math.ceil(x0 / s));
+      const startY = Math.max(0, Math.ceil((yStart - top) / s));
+      for (let iy = startY; ; iy++) {
+        const cy = top + iy * s;
+        if (cy > y1) break;
+        for (let ix = startX; ; ix++) {
+          const cx = ix * s;
+          if (cx > x1) break;
+          dotPath += `M${r2(cx - r)} ${r2(cy)}a${r} ${r} 0 1 0 ${r2(2 * r)} 0a${r} ${r} 0 1 0 ${r2(-2 * r)} 0`;
+        }
+      }
+    } else if (info.kind === 'staff') {
+      const period = info.period;
+      const lineTop = (period - (info.lines - 1) * s) / 2;
+      const startM = Math.max(0, Math.floor((yStart - top) / period));
+      for (let m = startM; ; m++) {
+        const baseY = top + m * period;
+        if (baseY + lineTop > y1) break;
+        for (let i = 0; i < info.lines; i++) {
+          const y = baseY + lineTop + i * s;
+          if (y >= yStart && y <= y1) linePath += `M${r2(x0)} ${r2(y)}H${r2(x1)}`;
+        }
+      }
+    } else if (info.kind === 'iso') {
+      const iw = s * Math.sqrt(3);
+      const ih = s;
+      const q = iw / 4;
+      const kSlope = 1 / Math.sqrt(3);
+      const startN = Math.max(0, Math.floor((x0 - 3 * q) / iw));
+      for (let n = startN; ; n++) {
+        const vx1 = n * iw + q;
+        const vx2 = n * iw + 3 * q;
+        if (vx1 > x1) break;
+        if (vx1 >= x0 && vx1 <= x1) linePath += `M${r2(vx1)} ${r2(yStart)}V${r2(y1)}`;
+        if (vx2 >= x0 && vx2 <= x1) linePath += `M${r2(vx2)} ${r2(yStart)}V${r2(y1)}`;
+      }
+      const mPlusMin = Math.floor((yStart - top - kSlope * (x1 - q)) / ih);
+      const mPlusMax = Math.ceil((y1 - top - kSlope * (x0 - q)) / ih);
+      for (let m = mPlusMin; m <= mPlusMax; m++) {
+        linePath += clipLineToBox(top + m * ih - kSlope * q, kSlope, x0, yStart, x1, y1);
+      }
+      const mMinusMin = Math.floor((yStart - top + kSlope * (x0 - q)) / ih);
+      const mMinusMax = Math.ceil((y1 - top + kSlope * (x1 - q)) / ih);
+      for (let m = mMinusMin; m <= mMinusMax; m++) {
+        linePath += clipLineToBox(top + m * ih + kSlope * q, -kSlope, x0, yStart, x1, y1);
+      }
+    }
+  }
+
+  const sw = r2(lineWidth * (tile.weight || 1));
+  const op = r2(lineOpacity);
+  const linesEl = linePath
+    ? `<path d="${linePath}" fill="none" stroke="${col.line}" stroke-width="${sw}" stroke-opacity="${op}"/>`
+    : '';
+  const dotsEl = dotPath
+    ? `<path d="${dotPath}" fill="${col.dot}" fill-opacity="${op}" stroke="none"/>`
+    : '';
+  const marginEl = p.margin && marginX >= x0 && marginX <= x1 && y1 > yStart
+    ? `<line x1="${r2(marginX)}" y1="${r2(yStart)}" x2="${r2(marginX)}" y2="${r2(y1)}" stroke="${MARGIN_COLOR}" stroke-width="${r2(lineWidth)}" stroke-opacity="${r2(Math.max(op, 0.7))}"/>`
+    : '';
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" ${size} aria-hidden="true">${linesEl}${dotsEl}${marginEl}</svg>`;
+}
+
 /** Zeilen-/Rasterpositionen (y) zwischen y0 und y1 – Hilfe für Tests und ggf. späteres Einrasten. */
 export function patternRows(patternId, y0, y1) {
   const p = patternInfo(patternId);

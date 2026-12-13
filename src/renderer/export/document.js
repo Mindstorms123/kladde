@@ -5,8 +5,10 @@
 // wird ein <section> in genau Papiergröße; darin liegt ein Ausschnitt der Seite („Welt“), verschoben und ggf.
 // verkleinert. Nur Blöcke/Striche, die den Ausschnitt schneiden, werden je Seite eingefügt.
 import { strokeOutline } from '../ink/render.js';
-import { normalizePaper, paperSvgMarkup, PAPER_TOP, MARGIN_X } from '../paper/patterns.js';
-import { intersects, SHEET_PAPER_TOP } from '../seiten/formats.js';
+import { normalizePaper, paperVectorSvgMarkup, PAPER_TOP, MARGIN_X } from '../paper/patterns.js';
+import { intersects, SHEET_PAPER_TOP, strokeBox } from '../seiten/formats.js';
+
+export { strokeBox };
 
 export const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const r1 = (n) => Math.round(n * 10) / 10;
@@ -19,20 +21,6 @@ export function strokePathData(stroke) {
   let d = `M${r1(pts[0][0])} ${r1(pts[0][1])}`;
   for (let i = 1; i < pts.length; i++) d += `L${r1(pts[i][0])} ${r1(pts[i][1])}`;
   return `${d}Z`;
-}
-
-/** Begrenzungsrechteck eines Strichs (für Schnitt mit Ausgabeseiten) */
-export function strokeBox(stroke) {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  const r = (stroke?.width || 2) * 1.75;
-  for (const p of stroke?.points || []) {
-    if (p.x < minX) minX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y > maxY) maxY = p.y;
-  }
-  if (!Number.isFinite(minX)) return { left: 0, top: 0, width: 0, height: 0 };
-  return { left: minX - r, top: minY - r, width: maxX - minX + 2 * r, height: maxY - minY + 2 * r };
 }
 
 /** Striche als ein SVG (Seitenkoordinaten); Textmarker unter Stift wie in Kladde */
@@ -107,23 +95,26 @@ export function buildOutputHtml(snap, plan, opts = {}) {
       y += Math.round(p.pageHeightPx);
     }
     const world = [];
+    const tilePw = p.pageWidthPx / (p.scale || 1);
+    const tilePh = p.pageHeightPx / (p.scale || 1);
+    const worldW = Math.ceil(Math.max(extent.width, p.x + p.width, p.x + tilePw));
+    const worldH = Math.ceil(Math.max(extent.height, p.y + p.height, p.y + tilePh));
     const blockSet = Array.isArray(p.blockIndices) ? new Set(p.blockIndices) : null;
     const strokeSet = Array.isArray(p.strokeIndices) ? new Set(p.strokeIndices) : null;
     const isMapped = !!p.sheetKind;
+    const paperLineWidth = 0.4 / (p.scale || 1);
     // Papier: auf PDF-Blättern kein Linienmuster; auf Notizblättern im PDF-Modus blattfüllend unverkleinert;
-    // im normalen Seitenmodus je Blatt in Seitenkoordinaten, sonst durchgehend über die ganze Seite
+    // im normalen Seitenmodus je Blatt in Seitenkoordinaten, sonst durchgehend über die ganze Seite (immer als Vektorlinien)
     let sheetPaperHtml = '';
     if (paper) {
       if (isMapped) {
         if (p.sheetKind !== 'pdf') {
-          sheetPaperHtml = `<div class="kx-paper" style="left:0;top:0;width:${r1(p.pageWidthPx)}px;height:${r1(p.pageHeightPx)}px">${paperSvgMarkup(paper, { top: SHEET_PAPER_TOP, marginX: MARGIN_X, id: `kx-muster-${i}` })}</div>`;
+          sheetPaperHtml = `<div class="kx-paper" style="left:0;top:0;width:${r1(p.pageWidthPx)}px;height:${r1(p.pageHeightPx)}px">${paperVectorSvgMarkup(paper, { width: p.pageWidthPx, height: p.pageHeightPx, top: SHEET_PAPER_TOP, marginX: MARGIN_X, lineWidth: 0.4 })}</div>`;
         }
       } else if (sheetsMode) {
-        world.push(`<div class="kx-paper" style="left:${r1(p.x)}px;top:${r1(p.y)}px;width:${r1(p.width)}px;height:${r1(p.height)}px">${paperSvgMarkup(paper, { top: i === 0 ? PAPER_TOP : SHEET_PAPER_TOP, marginX: MARGIN_X, id: `kx-muster-${i}` })}</div>`);
+        world.push(`<div class="kx-paper" style="left:${r1(p.x)}px;top:${r1(p.y)}px;width:${r1(p.width)}px;height:${r1(p.height)}px">${paperVectorSvgMarkup(paper, { width: p.width, height: p.height, top: i === 0 ? PAPER_TOP : SHEET_PAPER_TOP, marginX: MARGIN_X, lineWidth: paperLineWidth })}</div>`);
       } else {
-        const ph = Math.max(extent.height, p.y + p.height);
-        const pw = Math.max(extent.width, p.x + p.width);
-        world.push(`<div class="kx-paper" style="left:0;top:0;width:${Math.ceil(pw)}px;height:${Math.ceil(ph)}px">${paperSvgMarkup(paper, { top: PAPER_TOP, marginX: MARGIN_X, id: `kx-muster-${i}` })}</div>`);
+        world.push(`<div class="kx-paper" style="left:0;top:0;width:${worldW}px;height:${worldH}px">${paperVectorSvgMarkup(paper, { width: worldW, height: worldH, top: PAPER_TOP, marginX: MARGIN_X, clipX: p.x, clipY: p.y, clipWidth: tilePw, clipHeight: tilePh, lineWidth: paperLineWidth })}</div>`);
       }
     }
     if (content) {
@@ -138,7 +129,7 @@ export function buildOutputHtml(snap, plan, opts = {}) {
       const strokes = strokeSet
         ? (snap?.strokes || []).filter((_s, idx) => strokeSet.has(idx))
         : (snap?.strokes || []).filter((s) => intersects(strokeBox(s), rect));
-      const svg = inkSvg(strokes, { width: Math.max(extent.width, p.x + p.width), height: Math.max(extent.height, p.y + p.height) });
+      const svg = inkSvg(strokes, { width: worldW, height: worldH });
       if (svg) world.push(svg);
     }
     const k = r3(p.scale || 1);
@@ -147,7 +138,7 @@ export function buildOutputHtml(snap, plan, opts = {}) {
     const pre = ox || oy ? `translate(${ox}px,${oy}px) ` : '';
     const transform = `${pre}${k !== 1 ? `scale(${k}) ` : ''}translate(${r1(-p.x)}px,${r1(-p.y)}px)`;
     const nr = pageNumbers ? `<div class="kx-nr">${i + 1} / ${pages.length}</div>` : '';
-    return `<section class="kx-sec" style="width:${w};height:${h};background:${escapeHtml(background)}">${sheetPaperHtml}<div class="kx-world" style="width:${Math.ceil(Math.max(extent.width, p.x + p.width))}px;height:${Math.ceil(Math.max(extent.height, p.y + p.height))}px;transform:${transform}">${world.join('')}</div>${nr}</section>`;
+    return `<section class="kx-sec" style="width:${w};height:${h};background:${escapeHtml(background)}">${sheetPaperHtml}<div class="kx-world" style="width:${worldW}px;height:${worldH}px;transform:${transform}">${world.join('')}</div>${nr}</section>`;
   });
 
   let pageCss = '';

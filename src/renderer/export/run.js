@@ -53,8 +53,24 @@ export function planFor(snap, o, { maxPx = Infinity } = {}) {
       hasPdfAttachment: snap.hasPdfAttachment,
     });
   }
-  if (o.split === 'single') return planOutput('single', { extent: snap.extent, maxPx, format: o.format, orientation: o.orientation });
-  return planOutput('tiles', { extent: snap.extent, format: o.format, orientation: o.orientation, fitWidth: o.fitWidth });
+  if (o.split === 'single') {
+    return planOutput('single', {
+      extent: snap.extent,
+      maxPx,
+      format: o.format,
+      orientation: o.orientation,
+      blocks: snap.blocks,
+      strokes: snap.strokes,
+    });
+  }
+  return planOutput('tiles', {
+    extent: snap.extent,
+    format: o.format,
+    orientation: o.orientation,
+    fitWidth: o.fitWidth,
+    blocks: snap.blocks,
+    strokes: snap.strokes,
+  });
 }
 
 export function createOutput({ view, api, status, onError }) {
