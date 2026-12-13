@@ -35,6 +35,7 @@ export function createSyncManager({
   let activeRun = null;
   let generation = 0;
   let interactiveCount = 0;
+  let exportBusy = false;
   let waiters = [];
   let dirtyPageId = null;
   const deletedPages = new Set();
@@ -57,8 +58,16 @@ export function createSyncManager({
     });
   }
 
+  function wakeWaitersIfIdle() {
+    if (interactiveCount === 0 && !exportBusy && waiters.length) {
+      const wake = waiters;
+      waiters = [];
+      for (const w of wake) w();
+    }
+  }
+
   async function waitIfUserBusy() {
-    while (interactiveCount > 0) {
+    while (interactiveCount > 0 || exportBusy) {
       await new Promise((resolve) => waiters.push(resolve));
     }
   }
@@ -69,12 +78,13 @@ export function createSyncManager({
       return await fn();
     } finally {
       interactiveCount--;
-      if (interactiveCount === 0 && waiters.length) {
-        const wake = waiters;
-        waiters = [];
-        for (const w of wake) w();
-      }
+      wakeWaitersIfIdle();
     }
+  }
+
+  function setExportBusy(busy) {
+    exportBusy = !!busy;
+    wakeWaitersIfIdle();
   }
 
   function setFocus({ notebookId, sectionId, pageId } = {}) {
@@ -378,6 +388,7 @@ export function createSyncManager({
     run,
     setFocus,
     setDirtyPage,
+    setExportBusy,
     markPageDeleted,
     withUserPriority,
     status: () => ({ ...progress }),

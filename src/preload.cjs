@@ -56,6 +56,12 @@ const makeApi = (call) => ({
     renderPdf: (html) => call('export:renderPdf', html),
     capture: (html, sections, opts) => call('export:capture', html, sections, opts),
     save: (req) => call('export:save', req),
+    chooseTarget: (req) => call('export:chooseTarget', req),
+    writeTarget: (target, files) => call('export:writeTarget', { target, files }),
+    planBatch: (req) => call('export:planBatch', req),
+    planSectionPages: (req) => call('export:planSectionPages', req),
+    openFolder: (dirPath) => call('export:openFolder', dirPath),
+    setBusy: (busy) => call('export:setBusy', busy),
     resource: (resId) => call('export:resource', resId),
   },
   sync: {

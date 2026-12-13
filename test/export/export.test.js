@@ -157,6 +157,19 @@ test('Xournal++: Dokument mit PDF-Hintergrund (attach, Seiten 1..n) lässt sich 
   assert.equal((back.match(/<\/xournal>$/g) || []).length, 1);
 });
 
+test('Xournal++: Dokument mit PDF-Hintergrund im Ordner (domain="absolute", relativer Dateiname)', () => {
+  const xml = buildXoppXml({
+    title: 'Übung & Skript',
+    pages: [
+      { width: 595, height: 842, background: { type: 'pdf', domain: 'absolute', filename: 'Übung & Skript.pdf', pageno: 1 }, strokes: [] },
+      { width: 595, height: 842, background: { type: 'pdf', domain: 'absolute', filename: 'Übung & Skript.pdf', pageno: 2 }, strokes: [] },
+    ],
+  });
+  const bgs = [...xml.matchAll(/<background ([^>]*)\/>/g)].map((m) => m[1]);
+  assert.equal(bgs[0], 'type="pdf" domain="absolute" filename="Übung &amp; Skript.pdf" pageno="1"');
+  assert.equal(bgs[1], 'type="pdf" pageno="2"');
+});
+
 test('Xournal++: eigenständige Datei mit Bildern und liniertem Hintergrund', () => {
   const xml = buildXoppXml({ pages: [{
     width: 595.5, height: 842.25,

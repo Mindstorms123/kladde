@@ -720,3 +720,14 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 #ausgabe-dialog label input[type=radio], #ausgabe-dialog label input[type=checkbox] { display: inline-block; width: auto; margin: 0; padding: 0; flex: none; }
 #ausgabe-dialog label select, #ausgabe-dialog .unter select { display: inline-block; width: auto; margin: 0; padding: 3px 6px; border: 1px solid var(--linie); border-radius: 6px; background: #fff; }
 #ausgabe-dialog h2 { margin-bottom: 12px; }
+#ausgabe-dialog .ausgabe-format-gitter { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+#batch-export-dialog { min-width: 440px; max-width: 560px; }
+#batch-export-dialog [hidden] { display: none !important; }
+#batch-export-dialog .batch-status { font-weight: 600; margin: 6px 0 4px; }
+#batch-export-dialog .batch-unter { margin: 0 0 10px; min-height: 1.2em; color: var(--grau); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#batch-export-dialog progress { width: 100%; height: 12px; margin-bottom: 10px; }
+#batch-export-dialog .batch-pfad { word-break: break-all; color: var(--grau); margin: 4px 0 8px; }
+#batch-export-dialog .batch-fehler-box { border: 1px solid var(--gefahr); border-radius: 8px; padding: 8px 10px; margin: 8px 0; background: #fff7f7; }
+#batch-export-dialog .batch-fehler-kopf { margin: 0 0 6px; font-weight: 600; color: var(--gefahr); font-size: 13px; }
+#batch-export-dialog #batch-export-fehler-liste { margin: 0; padding-left: 18px; max-height: 160px; overflow: auto; font-size: 12.5px; }
+#batch-export-dialog #batch-export-fehler-liste li { margin: 2px 0; }

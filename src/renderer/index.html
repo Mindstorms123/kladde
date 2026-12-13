@@ -251,6 +251,15 @@
   <dialog id="ausgabe-dialog">
     <form method="dialog">
       <h2 id="ausgabe-titel">Drucken</h2>
+      <fieldset id="ausgabe-bereich-format" hidden>
+        <legend>Format</legend>
+        <div class="ausgabe-format-gitter">
+          <label><input type="radio" name="bereich-format" value="pdf" checked> PDF (.pdf)</label>
+          <label><input type="radio" name="bereich-format" value="xopp"> Xournal++ (.xopp)</label>
+          <label><input type="radio" name="bereich-format" value="png"> PNG-Bild (.png)</label>
+          <label><input type="radio" name="bereich-format" value="html"> HTML-Datei (.html)</label>
+        </div>
+      </fieldset>
       <fieldset id="ausgabe-aufteilung">
         <legend>Aufteilung</legend>
         <label id="ausgabe-blaetter-zeile"><input type="radio" name="aufteilung" value="sheets"> <span id="ausgabe-blaetter-text">Blätter des Seitenmodus</span></label>
@@ -272,9 +281,14 @@
       </fieldset>
       <fieldset id="ausgabe-xopp">
         <legend>Xournal++</legend>
-        <label><input type="radio" name="xopp-art" value="pdf" checked> PDF als Hintergrund (wie „PDF annotieren“)</label>
-        <div class="hinweis">Schreibt <code>name.xopp</code> und daneben <code>name.xopp.bg.pdf</code> mit Text und Bildern; nur die Handschrift ist in Xournal++ bearbeitbar. Beide Dateien zusammen verschieben.</div>
+        <label><input type="radio" name="xopp-art" value="pdf" checked> PDF als Hintergrund (Ordner mit <code>Name.xopp</code> und <code>Name.pdf</code>)</label>
+        <div class="hinweis">Legt je Seite einen Ordner <code>Name/</code> mit <code>Name.xopp</code> und der Hintergrund-PDF <code>Name.pdf</code> an; nur die Handschrift ist in Xournal++ bearbeitbar. Der Ordner kann frei verschoben werden.</div>
         <label><input type="radio" name="xopp-art" value="embed"> Eine Datei ohne PDF (Inhalt als eingebettete Bilder)</label>
+      </fieldset>
+      <fieldset id="ausgabe-stapel" hidden>
+        <legend>Ordnerstruktur &amp; Reihenfolge</legend>
+        <label><input type="checkbox" id="ausgabe-nummerieren" checked> OneNote-Reihenfolge mit Nummernpräfix erhalten (01 …, 01.01 …)</label>
+        <div class="hinweis">Unterseiten werden als hierarchisches Präfix abgebildet (z. B. <code>01.01 </code> bzw. <code>-- </code> ohne Nummerierung).</div>
       </fieldset>
       <p class="hinweis" id="ausgabe-info"></p>
       <div class="knoepfe">
@@ -282,6 +296,23 @@
         <button value="ok" class="primaer" id="ausgabe-ok">Drucken …</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="batch-export-dialog">
+    <h2 id="batch-export-titel">Exportiere …</h2>
+    <p id="batch-export-status" class="batch-status"></p>
+    <p id="batch-export-unter" class="klein batch-unter"></p>
+    <progress id="batch-export-balken" value="0" max="1"></progress>
+    <p id="batch-export-pfad" class="klein batch-pfad" hidden></p>
+    <div id="batch-export-fehler-box" class="batch-fehler-box" hidden>
+      <p class="batch-fehler-kopf">Fehler bei einzelnen Seiten (<span id="batch-export-fehler-anzahl">0</span>):</p>
+      <ul id="batch-export-fehler-liste"></ul>
+    </div>
+    <div class="knoepfe">
+      <button type="button" id="batch-export-abbrechen">Abbrechen</button>
+      <button type="button" id="batch-export-ordner" hidden>Ordner öffnen</button>
+      <button type="button" id="batch-export-schliessen" class="primaer" hidden>Schließen</button>
+    </div>
   </dialog>
 
   <div id="kontext-menue" class="kontext-menue versteckt" role="menu"></div>
