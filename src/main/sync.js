@@ -255,9 +255,12 @@ export function createSyncManager({
                 isDirty: dirtyPageId === page.id,
               });
               if (stillNeeded && !deletedPages.has(page.id)) {
+                const fetchStartedAt = Date.now();
                 const data = await gated(() => graph.pageContent(page.id));
                 if (isCancelled()) return;
-                if (!store.readQueueItem(page.id) && dirtyPageId !== page.id && !deletedPages.has(page.id)) {
+                const afterCached = store.readJSON('seite', page.id);
+                const patchedDuringFetch = !!(afterCached?.stale && Number(afterCached?.patchedAt) >= fetchStartedAt);
+                if (!store.readQueueItem(page.id) && dirtyPageId !== page.id && !deletedPages.has(page.id) && !patchedDuringFetch) {
                   store.writeJSON('seite', page.id, {
                     at: Date.now(),
                     data,

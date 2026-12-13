@@ -13,7 +13,7 @@ import { sanitizeFilename } from './filename.js';
 import { searchIndexEntries, mergeSearchResults } from './search-logic.js';
 import { isModifiedConflict, formatConflictTitle } from './queue-logic.js';
 import { createSyncManager } from './sync.js';
-import { sameModified } from './sync-logic.js';
+import { loadPageCached, patchPageAndInvalidate, markPageCacheStale } from './page-cache.js';
 import * as htmlEmbed from './html-embed/index.js';
 import { HTML_SCHEME, createThrottle } from './html-embed/logic.js';
 import { renderPdf, printHtml, capturePng, MAX_PDF_PX } from './export/render.js';
@@ -300,79 +300,28 @@ function registerIpc() {
     }
   }));
 
-  // Seite: sofort aus dem Cache antworten (wenn vorhanden); Aktualisierung per refresh/Sync
-  ipcMain.handle('onenote:page', wrap(async (pageId, { refresh = false, ifModified = false } = {}) => {
-    const queued = store.readQueueItem(pageId);
-    const cached = store.readJSON('seite', pageId);
-    sync.setFocus({ pageId, sectionId: queued?.sectionId || cached?.sectionId || undefined });
-    if (queued) {
-      return {
-        data: { html: queued.currentHtml, inkml: cached?.data?.inkml || '' },
-        baseHtml: queued.baseHtml,
-        baseModified: queued.baseModified,
-        baseInk: queued.baseInk,
-        modified: queued.baseModified,
-        sectionId: queued.sectionId || cached?.sectionId || '',
-        queued: true,
-        fromCache: true,
-        offline: demo.enabled ? demo.isOffline() : false,
-      };
-    }
-    if (!refresh && cached) {
-      return {
-        data: cached.data,
-        modified: cached.modified || '',
-        sectionId: cached.sectionId || '',
-        cachedAt: cached.at,
-        fromCache: true,
-      };
-    }
-    return sync.withUserPriority(async () => {
-      try {
-        let meta = null;
-        if (ifModified && cached?.modified && typeof cached?.data?.html === 'string') {
-          meta = await graph.pageMeta(pageId).catch((e) => { if (isOffline(e)) throw e; return null; });
-          if (meta && sameModified(cached.modified, meta.modified)) {
-            return {
-              data: cached.data,
-              modified: cached.modified,
-              sectionId: cached.sectionId || meta.sectionId || '',
-              cachedAt: cached.at,
-              fromCache: false,
-              unchanged: true,
-            };
-          }
-        }
-        const [data, fetchedMeta] = await Promise.all([
-          graph.pageContent(pageId),
-          meta ? Promise.resolve(meta) : graph.pageMeta(pageId).catch((e) => { if (isOffline(e)) throw e; return null; }),
-        ]);
-        const modified = fetchedMeta?.modified || '';
-        const sectionId = fetchedMeta?.sectionId || cached?.sectionId || '';
-        store.writeJSON('seite', pageId, { at: Date.now(), data, modified, sectionId });
-        indexPage({ pageId, title: fetchedMeta?.title, html: data.html, sectionId, modified });
-        return { data, modified, sectionId, cachedAt: Date.now(), fromCache: false, unchanged: false };
-      } catch (e) {
-        if (isOffline(e) && cached) {
-          return {
-            data: cached.data,
-            modified: cached.modified || '',
-            sectionId: cached.sectionId || '',
-            cachedAt: cached.at,
-            fromCache: true,
-            offline: true,
-          };
-        }
-        throw e;
-      }
-    });
-  }));
+  // Seite: sofort aus dem Cache antworten (wenn vorhanden und aktuell); Aktualisierung per refresh/Sync
+  ipcMain.handle('onenote:page', wrap(async (pageId, { refresh = false, ifModified = false } = {}) => loadPageCached({
+    pageId,
+    refresh,
+    ifModified,
+    store,
+    graph,
+    withUserPriority: (fn) => sync.withUserPriority(fn),
+    isOffline,
+    isDemoOffline: () => (demo.enabled ? demo.isOffline() : false),
+    onFocus: (f) => sync.setFocus(f),
+    onIndexPage: (entry) => indexPage(entry),
+  })));
 
-  ipcMain.handle('onenote:patch', wrap(async (pageId, commands, binaries = []) => {
-    if (!Array.isArray(commands) || !commands.length) return null;
-    await sync.withUserPriority(() => graph.patchPage(pageId, commands, binaries));
-    return null;
-  }));
+  ipcMain.handle('onenote:patch', wrap(async (pageId, commands, binaries = []) => patchPageAndInvalidate({
+    pageId,
+    commands,
+    binaries,
+    store,
+    graph,
+    withUserPriority: (fn) => sync.withUserPriority(fn),
+  })));
   ipcMain.handle('onenote:createPage', wrap(async (sectionId, title) => {
     const p = await sync.withUserPriority(() => graph.createPage(sectionId, title));
     const cachedList = store.readJSON('seitenliste', sectionId);
@@ -489,14 +438,14 @@ function registerIpc() {
       const binaries = store.readQueueBinaries(pageId, q.binaryMeta);
       const commands = [...textCommands, ...(q.inkCommands || [])];
       if (commands.length) await graph.patchPage(pageId, commands, binaries);
-      store.writeJSON('stift', pageId, q.inkAfter);
+      store.writeJSON('stift', pageId, { ...(q.inkAfter || { groups: {} }), savedAt: Date.now() });
       store.removeQueueItem(pageId);
       try {
         const [data, meta] = await Promise.all([graph.pageContent(pageId), graph.pageMeta(pageId)]);
         store.writeJSON('seite', pageId, { at: Date.now(), data, modified: meta.modified, sectionId: meta.sectionId });
         indexPage({ pageId, title: meta.title, html: data.html, sectionId: meta.sectionId, modified: meta.modified });
       } catch {
-        store.removeJSON('seite', pageId);
+        markPageCacheStale(store, pageId);
         indexPage({ pageId, title: q.title, html: q.currentHtml, sectionId: q.sectionId });
       }
       return { conflict: false, synced: true };

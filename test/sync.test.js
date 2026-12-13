@@ -272,3 +272,60 @@ test('Demo-Modus startet keinen automatischen Sync, erlaubt aber manuellen Lauf'
   assert.equal(calls, 1);
   sync.stop();
 });
+
+test('Sync lädt als stale markierte Seiten neu und überschreibt keinen währenddessen gepatchten Cache', async () => {
+  const store = createMemoryStore();
+  const { tree, pagesBySection, contents } = makeFixture();
+  store.writeJSON('seite', 'p1', {
+    at: 100,
+    data: { html: '<p>Alt ohne Papier</p>', inkml: '' },
+    modified: '2026-12-10T10:00:00Z',
+    stale: true,
+    patchedAt: 200,
+  });
+
+  const fetched = [];
+  let releaseP2;
+  const p2Started = new Promise((r) => { releaseP2 = r; });
+  let finishP2;
+  const p2Gate = new Promise((r) => { finishP2 = r; });
+
+  const sync = createSyncManager({
+    graph: {
+      tree: async () => tree,
+      pages: async (sid) => pagesBySection[sid] || [],
+      pageContent: async (pid) => {
+        fetched.push(pid);
+        if (pid === 'p2') {
+          releaseP2();
+          await p2Gate;
+          return { html: '<p>Veraltet vor Patch</p>', inkml: '' };
+        }
+        return contents[pid];
+      },
+      resource: async () => ({ type: 'image/png', data: Buffer.from('x') }),
+    },
+    store,
+    getConfig: () => ({ closedNotebooks: ['nb2'] }),
+    isSignedIn: async () => true,
+    concurrency: 1,
+  });
+
+  const runPromise = sync.run();
+  await p2Started;
+  // Während p2 geladen wird, patcht der Nutzer p2 und markiert den Cache als stale
+  store.writeJSON('seite', 'p2', {
+    at: 50,
+    data: { html: '<p>Vor Patch</p>', inkml: '' },
+    modified: '2026-12-10T10:00:00Z',
+    stale: true,
+    patchedAt: Date.now() + 10,
+  });
+  finishP2();
+  await runPromise;
+
+  assert.ok(fetched.includes('p1'));
+  assert.equal(store.readJSON('seite', 'p1').stale, undefined);
+  assert.equal(store.readJSON('seite', 'p1').data.html, contents.p1.html);
+  assert.equal(store.readJSON('seite', 'p2').stale, true);
+});

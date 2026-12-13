@@ -229,7 +229,7 @@ export class PageView {
    * @param localInk {groups:{[gid]:{strokes,left,top,width,height}}}
    * @param opts { readOnly, baseHtml, baseInk, modified, queued }
    */
-  show(meta, content, localInk, { readOnly = false, baseHtml = null, baseInk = null, modified = '', queued = false } = {}) {
+  show(meta, content, localInk, { readOnly = false, baseHtml = null, baseInk = null, modified = '', queued = false, cacheStale = false } = {}) {
     this.clear();
     this.meta = meta;
     this.readOnly = readOnly;
@@ -380,7 +380,7 @@ export class PageView {
     const strokes = [];
     for (const [gid, g] of Object.entries(localInk?.groups || {})) {
       const img = contentEl.querySelector(`img[data-id="kl-ink-${CSS.escape(gid)}"]`);
-      if (!img && !queued) continue;
+      if (!img && !queued && !cacheStale) continue;
       if (img) img.classList.add('kl-ink-replaced');
       const hasBase = !!this.localInk.groups[gid];
       for (const s of g.strokes) strokes.push(hasBase ? { ...s, groupId: gid } : { ...s, groupId: undefined });

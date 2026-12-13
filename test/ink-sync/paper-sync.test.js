@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeInkPayload, decodeInkPayload, compressInkPayload, decodeInkAuto, INK_SYNC_VERSION } from '../../src/renderer/ink-sync/codec.js';
-import { mergeInkSources, buildInkAttachmentCommands } from '../../src/renderer/ink-sync/commands.js';
+import { mergeInkSources, buildInkAttachmentCommands, isCacheStaleForLocal } from '../../src/renderer/ink-sync/commands.js';
 
 const groups = {
   g1: { left: 10, top: 20, width: 30, height: 40, strokes: [{ id: 's1', kind: 'pen', color: '#000', width: 2, points: [{ x: 1, y: 2, p: 0.5 }] }] },
@@ -77,4 +77,27 @@ test('Anhang-Befehle: reine Papier-Seite legt Anhang an bzw. ersetzt ihn (hasGro
     content: '<object data-id="kl-ink-data" data-attachment="kladde-ink.json" data="name:kladdeinkempty" type="application/json"></object>',
   }]);
   assert.deepEqual(buildInkAttachmentCommands({ existing: { found: false, hasBox: false }, hasGroups: false }), []);
+});
+
+test('isCacheStaleForLocal und mergeInkSources: veralteter Cache überschreibt lokalen Stand nicht', () => {
+  const local = {
+    groups,
+    paper: { pattern: 'grid-5', color: 'blue', margin: false },
+    layout: { format: 'A4', orientation: 'portrait', sheets: 1 },
+    savedAt: 2000,
+  };
+  assert.equal(isCacheStaleForLocal({ localInk: local, cachedAt: 1000 }), true);
+  assert.equal(isCacheStaleForLocal({ localInk: local, stale: true, cachedAt: 3000 }), true);
+  assert.equal(isCacheStaleForLocal({ localInk: local, cachedAt: 3000 }), false);
+  assert.equal(isCacheStaleForLocal({ localInk: { groups: {} }, cachedAt: null }), false);
+
+  const staleMerged = mergeInkSources({
+    remoteInk: { groups: {}, paper: null, layout: null },
+    localInk: local,
+    pageHtml: '<p>alt ohne ink-img</p>',
+    cachedAt: 1000,
+  });
+  assert.deepEqual(staleMerged.paper, local.paper);
+  assert.deepEqual(staleMerged.layout, local.layout);
+  assert.equal(staleMerged.groups.g1.strokes.length, 1);
 });

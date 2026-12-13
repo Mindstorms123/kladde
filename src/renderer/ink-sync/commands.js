@@ -88,11 +88,37 @@ export function buildInkAttachmentCommands({
   }];
 }
 
+const validTs = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+/**
+ * Prüft, ob der geladene Seiten-Cache veraltet ist (als `stale` markiert oder
+ * älter als der zuletzt lokal gespeicherte/übertragene Stand `localInk.savedAt`).
+ */
+export function isCacheStaleForLocal({ localInk = null, cacheStale = false, stale = false, cachedAt = null } = {}) {
+  if (cacheStale || stale) return true;
+  return validTs(localInk?.savedAt) && validTs(cachedAt) && localInk.savedAt > cachedAt;
+}
+
 /**
  * Führt Remote-Vektoren (aus <object>) und lokalen Cache (`localInk`) zusammen und entfernt Gruppen,
  * deren zugehöriges <img data-id="kl-ink-<gid>"> auf der Seite nicht mehr existiert (z. B. in OneNote gelöscht).
  */
-export function mergeInkSources({ remoteInk, localInk, pageHtml }) {
+export function mergeInkSources({
+  remoteInk,
+  localInk,
+  pageHtml,
+  cacheStale = false,
+  stale = false,
+  cachedAt = null,
+} = {}) {
+  if (isCacheStaleForLocal({ localInk, cacheStale, stale, cachedAt })) {
+    const out = { groups: { ...(localInk?.groups || {}) } };
+    if (localInk && Object.prototype.hasOwnProperty.call(localInk, 'paper')) out.paper = localInk.paper ?? null;
+    if (localInk && Object.prototype.hasOwnProperty.call(localInk, 'layout')) out.layout = localInk.layout ?? null;
+    if (validTs(localInk?.savedAt)) out.savedAt = localInk.savedAt;
+    return out;
+  }
+
   const presentGroupIds = new Set();
   for (const m of String(pageHtml || '').matchAll(/data-id\s*=\s*["']kl-ink-([^"']+)["']/gi)) {
     presentGroupIds.add(m[1]);

@@ -1,6 +1,6 @@
 // Kladde – Oberfläche
 import { loadRemoteInk } from './ink-sync/load.js';
-import { mergeInkSources, findInkAttachment } from './ink-sync/commands.js';
+import { mergeInkSources, findInkAttachment, isCacheStaleForLocal } from './ink-sync/commands.js';
 import { createPaperMenu } from './paper/menu.js';
 import { resolvePaper } from './paper/model.js';
 import { samePaper } from './paper/patterns.js';
@@ -539,20 +539,27 @@ async function openPage(p, { keepScroll = false, quiet = false, refresh = false,
     const [r, localInk] = await Promise.all([k.onenote.page(p.id, { refresh }), k.ink.load(p.id).catch(() => ({ groups: {} }))]);
     if (token !== openToken) return;
     // Strichdaten aus dem Seitenanhang kladde-ink.json (z. B. von einem anderen Gerät) haben Vorrang vor dem
-    // lokalen Zwischenspeicher – außer bei offline vorgemerkten Änderungen
+    // lokalen Zwischenspeicher – außer bei offline vorgemerkten Änderungen oder wenn der Seiten-Cache älter als
+    // der zuletzt lokal gespeicherte/übertragene Stand ist (z. B. Offline-Fallback nach reinem Papier-/Layout-PATCH)
     let ink = localInk;
+    let cacheStale = false;
     if (!r.queued) {
-      const remote = await loadRemoteInk(r.baseHtml || r.data?.html || '');
+      cacheStale = isCacheStaleForLocal({ localInk, stale: r.stale, cachedAt: r.cachedAt });
+      const htmlForInk = r.baseHtml || r.data?.html || '';
+      const remote = cacheStale ? null : await loadRemoteInk(htmlForInk);
       if (token !== openToken) return;
-      if (remote) ink = mergeInkSources({ remoteInk: remote, localInk, pageHtml: r.data?.html || '' });
+      if (remote) ink = mergeInkSources({ remoteInk: remote, localInk, pageHtml: r.data?.html || '', cacheStale });
       // Papier: Anhang kladde-ink.json ist maßgeblich; fehlt er, wurde das Papier anderswo entfernt
-      const attachmentFound = findInkAttachment(r.baseHtml || r.data?.html || '').found;
-      const paper = resolvePaper({ remoteInk: remote, attachmentFound, localInk });
+      const attachmentFound = findInkAttachment(htmlForInk).found;
+      const paper = resolvePaper({ remoteInk: remote, attachmentFound, localInk, cacheStale });
       if (!samePaper(paper, ink?.paper)) ink = { ...ink, paper };
       // Seitenmodus: gleiche Regeln wie das Papier
-      const layout = resolveLayout({ remoteInk: remote, attachmentFound, localInk });
+      const layout = resolveLayout({ remoteInk: remote, attachmentFound, localInk, cacheStale });
       if (!sameLayout(layout, ink?.layout)) ink = { ...ink, layout };
-      if (remote || !samePaper(paper, localInk?.paper) || !sameLayout(layout, localInk?.layout)) k.ink.save(p.id, ink).catch(() => {});
+      if (!cacheStale && (remote || !samePaper(paper, localInk?.paper) || !sameLayout(layout, localInk?.layout))) {
+        const { savedAt: _ignoredSavedAt, ...inkToCache } = ink || {};
+        k.ink.save(p.id, inkToCache).catch(() => {});
+      }
     }
     if (r.offline) state.offline = true;
     view.show(p, r.data, ink, {
@@ -561,6 +568,7 @@ async function openPage(p, { keepScroll = false, quiet = false, refresh = false,
       baseInk: r.baseInk || null,
       modified: r.modified || p.modified || '',
       queued: !!r.queued,
+      cacheStale,
     });
     if (scroll) { $('#blatt').scrollLeft = scroll.x; $('#blatt').scrollTop = scroll.y; }
     if (r.queued) status('Offline gespeichert – wird übertragen, sobald online', { sticky: true });
@@ -679,7 +687,8 @@ async function save() {
     }
     state.freshPageId = plan.freshPageId;
     if (res.commands.length) await k.onenote.patch(page.id, res.commands, res.binaries);
-    await k.ink.save(page.id, res.inkAfter);
+    const inkToSave = res.commands.length ? { ...res.inkAfter, savedAt: Date.now() } : res.inkAfter;
+    await k.ink.save(page.id, inkToSave);
     const newTitle = view.titleInput.value.trim();
     if (newTitle !== page.title) {
       page.title = newTitle;

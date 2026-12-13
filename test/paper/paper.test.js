@@ -163,6 +163,22 @@ test('resolvePaper: Anhang maßgeblich, ältere Anhänge ohne Feld → lokal, ke
   assert.deepEqual(resolvePaper({ remoteInk: null, attachmentFound: false, localInk: local, queued: true }), normalizePaper(local.paper));
 });
 
+test('resolvePaper: veralteter Cache nach lokalem Speichern behält Papier; auf anderem Gerät entfernt → null', () => {
+  const saved = { groups: {}, paper: { pattern: 'grid-5', color: 'blue', margin: false }, savedAt: 2000 };
+  // Cache noch älter als savedAt (oder als stale markiert), obwohl HTML noch keinen Anhang kennt → Papier bleibt
+  assert.deepEqual(
+    resolvePaper({ remoteInk: null, attachmentFound: false, localInk: saved, cachedAt: 1000 }),
+    { pattern: 'grid-5', color: 'blue', margin: false },
+  );
+  assert.deepEqual(
+    resolvePaper({ remoteInk: { groups: {}, paper: null }, attachmentFound: true, localInk: saved, stale: true, cachedAt: 1000 }),
+    { pattern: 'grid-5', color: 'blue', margin: false },
+  );
+  // Cache frisch nach savedAt (cachedAt >= savedAt) und Anhang auf anderem Gerät entfernt → verschwindet weiterhin
+  assert.equal(resolvePaper({ remoteInk: null, attachmentFound: false, localInk: saved, cachedAt: 3000 }), null);
+  assert.equal(resolvePaper({ remoteInk: { groups: {}, paper: null }, attachmentFound: true, localInk: saved, cachedAt: 3000 }), null);
+});
+
 test('Standard-Papier für neue Seiten (localStorage)', () => {
   const mem = new Map();
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };

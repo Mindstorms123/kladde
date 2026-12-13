@@ -2,6 +2,7 @@
 // gleiche Regeln wie beim Papier (Feld `paper`). Rein funktional (Node-testbar).
 import { normalizeLayout, sameLayout } from './formats.js';
 import { needsInkAttachmentUpdate, attachmentHasContent } from '../paper/model.js';
+import { isCacheStaleForLocal } from '../ink-sync/commands.js';
 
 /**
  * Muss kladde-ink.json neu geschrieben (oder gelöscht) werden?
@@ -18,13 +19,23 @@ export function attachmentHasAnyContent(groups, paper, layout) {
 
 /**
  * Seitenmodus beim Öffnen einer Seite bestimmen (wie resolvePaper):
- * - offline vorgemerkt → lokaler Stand
+ * - offline vorgemerkt oder Cache älter als lokaler Save (`cacheStale`/`stale`/`savedAt > cachedAt`) → lokaler Stand
  * - Anhang gelesen und mit Feld `layout` (auch null) → maßgeblich (anderes Gerät)
- * - Anhang fehlt → aus (anderswo entfernt)
+ * - Anhang fehlt (bei aktuellem Cache) → aus (anderswo entfernt)
  * - Anhang ohne Feld (ältere Kladde) oder nicht lesbar → lokaler Zwischenspeicher
  */
-export function resolveLayout({ remoteInk = null, attachmentFound = false, localInk = null, queued = false } = {}) {
-  if (queued) return normalizeLayout(localInk?.layout);
+export function resolveLayout({
+  remoteInk = null,
+  attachmentFound = false,
+  localInk = null,
+  queued = false,
+  cacheStale = false,
+  stale = false,
+  cachedAt = null,
+} = {}) {
+  if (queued || isCacheStaleForLocal({ localInk, cacheStale, stale, cachedAt })) {
+    return normalizeLayout(localInk?.layout);
+  }
   if (remoteInk && Object.prototype.hasOwnProperty.call(remoteInk, 'layout')) return normalizeLayout(remoteInk.layout);
   if (!attachmentFound) return null;
   return normalizeLayout(localInk?.layout);

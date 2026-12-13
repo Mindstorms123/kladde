@@ -63,6 +63,7 @@ test('needsPageContentFetch beachtet Cache, lastModifiedDateTime, Warteschlange 
   const page = { id: 'p1', modified: '2026-12-10T09:00:00Z' };
   assert.equal(needsPageContentFetch({ page, cachedPage: null }), true);
   assert.equal(needsPageContentFetch({ page, cachedPage: { data: { html: '<p>a</p>' }, modified: '2026-12-10T09:00:00.0000000Z' } }), false);
+  assert.equal(needsPageContentFetch({ page, cachedPage: { data: { html: '<p>a</p>' }, modified: '2026-12-10T09:00:00.0000000Z', stale: true } }), true);
   assert.equal(needsPageContentFetch({ page, cachedPage: { data: { html: '<p>a</p>' }, modified: '2026-12-09T09:00:00Z' } }), true);
   assert.equal(needsPageContentFetch({ page, cachedPage: null, isQueued: true }), false);
   assert.equal(needsPageContentFetch({ page, cachedPage: null, isDirty: true }), false);
