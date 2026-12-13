@@ -11,6 +11,7 @@ import { createOutput } from './export/run.js';
 import { PageView, buildConflictCopyPayload } from './page-view.js';
 import { diffHtmlDocuments } from './patch.js';
 import { resolveFreshnessAfterLoad, decideBackgroundRefresh, planSaveBeforePatch } from './save-logic.js';
+import { formatZoomPercent, stepZoom, wheelZoomFactor } from './zoom-logic.js';
 
 // Fehler-Codes (code/status) gehen über Electron contextBridge verloren → in der Hauptwelt auspacken
 function unwrapBridge(raw) {
@@ -77,7 +78,21 @@ const view = new PageView($('#blatt'), {
   onStatus: (text, opts) => status(text, opts),
   onConfirm: (text, ja) => frage(text, ja),
   onChoose: (text, optionen) => wahl(text, optionen),
+  onZoomChange: () => updateZoomUi(),
 });
+
+function updateZoomUi() {
+  const btn = $('#zoom-anzeige');
+  if (!btn) return;
+  const hasPage = !!state.page && !!view.page;
+  btn.classList.toggle('versteckt', !hasPage);
+  if (!hasPage) return;
+  const z = view.getZoom();
+  const pct = formatZoomPercent(z);
+  btn.textContent = pct;
+  btn.classList.toggle('geaendert', Math.abs(z - 1) >= 0.005);
+  btn.title = `Zoom: ${pct} · Klicken für 100 % (Strg+0, Strg+Mausrad, Strg++/−)`;
+}
 
 // ---------- Status ----------
 let statusTimer = null;
@@ -292,6 +307,7 @@ async function closeNotebook(nb) {
     state.freshPageId = null;
     view.clear();
     updateSaveState();
+    updateZoomUi();
     renderPages();
     paperMenu.refresh();
     sheetMenu.refresh();
@@ -485,6 +501,7 @@ async function openSection(section, refresh = false) {
   state.freshPageId = null;
   view.clear();
   updateSaveState();
+  updateZoomUi();
   k.sync.setFocus({ notebookId: section.notebookId || null, sectionId: section.id, pageId: null }).catch(() => {});
   document.querySelectorAll('.abschnitt').forEach((b) => b.classList.toggle('aktiv', b.dataset.id === section.id));
   $('#seiten').replaceChildren(el('li', { class: 'hinweis', text: 'Lade …' }));
@@ -551,6 +568,7 @@ async function openPage(p, { keepScroll = false, quiet = false, refresh = false,
     else if (!quiet) status('');
     renderPages();
     updateSaveState();
+    updateZoomUi();
     paperMenu.refresh();
     sheetMenu.refresh();
 
@@ -804,7 +822,7 @@ async function deletePage(p) {
     await k.onenote.deletePage(p.id);
     state.pages = state.pages.filter((x) => x.id !== p.id);
     state.queuedIds.delete(p.id);
-    if (state.page?.id === p.id) { state.page = null; state.freshPageId = null; view.clear(); updateSaveState(); paperMenu.refresh(); sheetMenu.refresh(); }
+    if (state.page?.id === p.id) { state.page = null; state.freshPageId = null; view.clear(); updateSaveState(); updateZoomUi(); paperMenu.refresh(); sheetMenu.refresh(); }
     renderPages();
     status('Seite gelöscht');
   } catch (e) { fehler(e, 'Löschen'); }
@@ -831,7 +849,7 @@ async function performMoveOrCopy(p, target, mode) {
       await k.onenote.movePage(p.id, target.id);
       state.pages = state.pages.filter((x) => x.id !== p.id);
       state.queuedIds.delete(p.id);
-      if (state.page?.id === p.id) { state.page = null; state.freshPageId = null; view.clear(); }
+      if (state.page?.id === p.id) { state.page = null; state.freshPageId = null; view.clear(); updateZoomUi(); }
       renderPages();
       status(`Seite nach „${target.name}“ verschoben`);
     } else {
@@ -1199,6 +1217,24 @@ $('#sync').addEventListener('click', async () => {
 $('#neue-seite').addEventListener('click', () => newPage());
 $('#seiten-filter').addEventListener('input', () => renderPages());
 $('#konto').addEventListener('click', () => openAccount());
+$('#zoom-anzeige').addEventListener('click', () => {
+  if (state.page && view.page) view.resetZoom();
+});
+
+// Zoom der Seitenansicht per Strg+Mausrad oder Touchpad-Pinch (wheel mit ctrlKey);
+// preventDefault mit { passive: false } unterbindet den Chromium-Seitenzoom der gesamten UI.
+window.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  if (!state.page || !view.page) return;
+  if (!$('#blatt').contains(e.target)) return;
+  if (!e.deltaY) return;
+  view.zoomBy(wheelZoomFactor(e.deltaY, e.deltaMode), {
+    clientX: e.clientX,
+    clientY: e.clientY,
+    deferInk: true,
+  });
+}, { passive: false });
 
 // Seitenleiste ein-/ausklappen
 function setSidebar(collapsed) {
@@ -1206,7 +1242,11 @@ function setSidebar(collapsed) {
   $('#seitenleiste').setAttribute('aria-pressed', String(collapsed));
   $('#seitenleiste').title = collapsed ? 'Seitenleiste einblenden (Strg+\\)' : 'Seitenleiste ausblenden (Strg+\\)';
   localStorage.setItem('leisteZu', collapsed ? '1' : '0');
-  requestAnimationFrame(() => view.editInk?.redraw());
+  requestAnimationFrame(() => {
+    view._syncZoomLayout?.();
+    view.baseInk?.redraw();
+    view.editInk?.redraw();
+  });
 }
 $('#seitenleiste').addEventListener('click', () => setSidebar(!document.body.classList.contains('leiste-zu')));
 setSidebar(localStorage.getItem('leisteZu') === '1');
@@ -1236,6 +1276,18 @@ document.addEventListener('keydown', (e) => {
   }
   else if (e.key === 'F5') { e.preventDefault(); $('#sync').click(); }
   else if (mod && e.key === '\\') { e.preventDefault(); $('#seitenleiste').click(); }
+  else if (mod && !e.altKey && (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd')) {
+    e.preventDefault();
+    if (state.page && view.page) view.setZoom(stepZoom(view.getZoom(), 1));
+  }
+  else if (mod && !e.altKey && (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract')) {
+    e.preventDefault();
+    if (state.page && view.page) view.setZoom(stepZoom(view.getZoom(), -1));
+  }
+  else if (mod && !e.altKey && !e.shiftKey && (e.key === '0' || e.code === 'Numpad0')) {
+    e.preventDefault();
+    if (state.page && view.page) view.resetZoom();
+  }
   else if (mod && e.key === '1' && view.mode === 'text') { e.preventDefault(); view.format('todo'); }
   else if (view.mode === 'pen' && mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) view.redo(); else view.undo(); }
   else if (!inText && !mod && e.key.toLowerCase() === 'p') view.setMode('pen');
@@ -1314,6 +1366,7 @@ async function openAccount() {
       updateQueueBadge(0);
       renderSyncStatus({ running: false });
       view.clear();
+      updateZoomUi();
       renderTree();
       renderPages();
       status('Abgemeldet');

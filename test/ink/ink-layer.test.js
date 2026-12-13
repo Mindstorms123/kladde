@@ -876,3 +876,49 @@ test('InkLayer: arrows on older lines (no time window), 3-stroke arrows, double 
 
   layer.destroy();
 });
+
+test('Zoom: Canvas-Auflösung (DPR * Zoom), sichtbarer Ausschnitt und Zeiger-Koordinatenumrechnung', () => {
+  const { host, doc } = createMockDom();
+  const scroller = doc.createElement('div');
+  scroller.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 });
+  const layer = new InkLayer(host, { scroller });
+
+  // Bei 100 % und DPR 2: Backing-Canvas = cssW * 2
+  const baseCanvasW = layer._mainCanvas.width;
+  const baseCssW = layer._canvasCssW;
+  assert.equal(baseCanvasW, baseCssW * 2);
+
+  // Hineinzoomen auf 300 %: kleinere logische Kachel, aber DPR * 3 = 6x Backing-Auflösung
+  layer.setZoom(3, { immediate: true });
+  assert.equal(layer._canvasDpr, 6);
+  assert.equal(layer._mainCanvas.width, Math.round(layer._canvasCssW * 6));
+
+  // Herauszoomen auf 50 %: sichtbarer logischer Ausschnitt verdoppelt sich (800 / 0.5 = 1600)
+  layer.setZoom(0.5, { immediate: true });
+  assert.equal(layer._canvasDpr, 1); // dpr 2 * 0.5 = 1
+  const vis = layer._getVisibleContentRect();
+  assert.equal(vis.right, 1600);
+  assert.equal(vis.bottom, 1200);
+
+  // Zeigereingabe bei simuliertem CSS-Scale (getBoundingClientRect liefert 2× Größe)
+  layer.setZoom(2, { immediate: true });
+  const preview = layer._previewCanvas;
+  preview.getBoundingClientRect = () => ({
+    left: layer._canvasLeft * 2,
+    top: layer._canvasTop * 2,
+    width: layer._canvasCssW * 2,
+    height: layer._canvasCssH * 2,
+    right: (layer._canvasLeft + layer._canvasCssW) * 2,
+    bottom: (layer._canvasTop + layer._canvasCssH) * 2,
+  });
+  preview.dispatch('pointerdown', { pointerId: 1, pointerType: 'pen', button: 0, buttons: 1, clientX: 200, clientY: 160, pressure: 0.5 });
+  preview.dispatch('pointerup', { pointerId: 1, pointerType: 'pen', button: 0, buttons: 0, clientX: 400, clientY: 320, pressure: 0.5 });
+  const strokes = layer.getStrokes();
+  assert.equal(strokes.length, 1);
+  assert.equal(strokes[0].points[0].x, 100);
+  assert.equal(strokes[0].points[0].y, 80);
+  assert.equal(strokes[0].points[1].x, 200);
+  assert.equal(strokes[0].points[1].y, 160);
+
+  layer.destroy();
+});

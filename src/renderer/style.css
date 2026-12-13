@@ -63,6 +63,22 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 .status { color: var(--grau); font-size: 13px; min-width: 0; flex: 0 1 auto; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rechts > :not(.status) { flex: none; }
 .status.fehler { color: var(--gefahr); }
+.zoom-anzeige {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--grau);
+  min-height: 26px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.zoom-anzeige.geaendert {
+  color: var(--tinte);
+  border-color: var(--linie);
+  background: var(--blatt);
+}
+.zoom-anzeige.versteckt { display: none; }
 .sync-status { color: var(--grau); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .sync-status.versteckt { display: none; }
 .sync-symbol { display: inline-block; }
@@ -202,8 +218,17 @@ body.leiste-zu .baum, body.leiste-zu .seiten { visibility: hidden; border: 0; }
 .leer { grid-area: 1 / 1; place-self: center; color: var(--grau); pointer-events: none; }
 .blatt:not(:empty) + .leer { display: none; }
 
-.kl-page {
+.kl-zoom-buehne {
   position: relative;
+  min-width: 100%;
+  min-height: 100%;
+  overflow: hidden;
+}
+
+.kl-page {
+  position: absolute;
+  left: 0;
+  top: 0;
   background: var(--blatt);
   margin: 0;
   font-family: var(--schrift-notiz);
@@ -290,6 +315,7 @@ img[data-kl-printout] {
   background: #fff;
   border: 2px solid var(--akzent);
   border-radius: 2px;
+  transform: scale(var(--kl-inv-zoom, 1));
 }
 .kl-img-handle-nw { left: -6px; top: -6px; cursor: nwse-resize; }
 .kl-img-handle-ne { right: -6px; top: -6px; cursor: nesw-resize; }
@@ -611,6 +637,7 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 .kl-html-griff {
   position: absolute; right: -7px; bottom: -7px; z-index: 12; width: 14px; height: 14px;
   border: 2px solid var(--akzent); border-radius: 3px; background: #fff; cursor: nwse-resize; touch-action: none;
+  transform: scale(var(--kl-inv-zoom, 1));
 }
 .kl-html-zieht .kl-html-frame { pointer-events: none; }
 .kl-html-zieht .kl-html-buehne { outline: 2px dashed var(--akzent); outline-offset: 2px; }
@@ -681,10 +708,10 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 #ausgabe-dialog .hinweis { font-size: 12px; color: var(--grau); margin: 4px 0 8px; }
 #ausgabe-dialog [hidden] { display: none !important; }
 /* Seitenmodus: etwas grauer Rand links/oben wie in Xournal++ (die Seite als Ganzes rückt ein, Koordinaten bleiben relativ zur Seite) */
-.blatt:has(> .kl-page.kl-seitenmodus) { background: #d9d5cb; }
-.kl-page.kl-seitenmodus { margin: 24px 0 0 32px; }
+.blatt:has(.kl-page.kl-seitenmodus) { background: #d9d5cb; }
+.kl-page.kl-seitenmodus { margin: 0; }
 /* PDF-Blätter im Seitenmodus: Seitentitel schwebt sauber über Blatt 1, damit er das PDF nicht überdeckt */
-.kl-page.kl-seitenmodus.kl-seitenmodus-pdf { margin-top: 108px; }
+.kl-page.kl-seitenmodus.kl-seitenmodus-pdf { margin-top: 0; }
 .kl-page.kl-seitenmodus.kl-seitenmodus-pdf > .kl-title { left: 0; top: -84px; }
 .kl-outline.kl-blatt-split { pointer-events: none; }
 .kl-outline.kl-blatt-split, .kl-outline.kl-blatt-split:hover, .kl-outline.kl-blatt-split:focus-within { box-shadow: none; }

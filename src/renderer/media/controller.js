@@ -18,6 +18,7 @@ import {
   strokeRects,
 } from './logic.js';
 import { renderPdfPage, renderPdfPages } from './pdf.js';
+import { effectivePageZoom } from '../zoom-logic.js';
 
 const uid = () => crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 const isAbs = (el) => /position\s*:\s*absolute/i.test(el?.getAttribute?.('style') || '');
@@ -155,17 +156,21 @@ export class MediaController {
       return { outline, afterBlock: block || null };
     }
     const r = this.view.page.getBoundingClientRect();
+    const z = effectivePageZoom(this.view.page, this.view.zoom || 1);
     return {
-      left: Math.max(24, Math.round(e.clientX - r.left)),
-      top: Math.max(80, Math.round(e.clientY - r.top)),
+      left: Math.max(24, Math.round((e.clientX - r.left) / z)),
+      top: Math.max(80, Math.round((e.clientY - r.top) / z)),
     };
   }
 
   /** Standardposition (nicht frei abgelegt): linker Seitenrand, oben im sichtbaren Bereich. */
   _defaultFreePosition() {
+    const z = effectivePageZoom(this.view.page, this.view.zoom || 1);
+    const padTop = this.view.getPageOffset?.().top || 0;
+    const scrollLogicalTop = Math.max(0, (this.view.scroller?.scrollTop || 0) / z - padTop);
     return {
       left: PAGE_MARGIN_LEFT,
-      top: Math.max(120, Math.round((this.view.scroller?.scrollTop || 0) + 60)),
+      top: Math.max(120, Math.round(scrollLogicalTop + 60)),
     };
   }
 
@@ -178,10 +183,18 @@ export class MediaController {
     const contentEl = this.view.contentEl;
     if (!page || !contentEl) return [];
     const pr = page.getBoundingClientRect();
+    const z = effectivePageZoom(page, this.view.zoom || 1);
     const out = [];
     const add = (el) => {
       const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) out.push({ left: r.left - pr.left, top: r.top - pr.top, width: r.width, height: r.height });
+      if (r.width > 0 && r.height > 0) {
+        out.push({
+          left: (r.left - pr.left) / z,
+          top: (r.top - pr.top) / z,
+          width: r.width / z,
+          height: r.height / z,
+        });
+      }
     };
     const title = page.querySelector(':scope > .kl-title');
     if (title) add(title);
@@ -231,6 +244,7 @@ export class MediaController {
     const els = entries.map((e) => e.el);
     const occupied = this.occupiedRects(els);
     const pr = this.view.page.getBoundingClientRect();
+    const z = effectivePageZoom(this.view.page, this.view.zoom || 1);
     const sizes = entries.map((e) => {
       const r = e.el.getBoundingClientRect();
       let bottom = r.bottom;
@@ -240,7 +254,7 @@ export class MediaController {
         bottom = Math.max(bottom, ir.bottom);
         right = Math.max(right, ir.right);
       }
-      return { width: Math.max(1, right - pr.left - desired.left), height: Math.max(1, bottom - r.top) };
+      return { width: Math.max(1, (right - pr.left) / z - desired.left), height: Math.max(1, (bottom - r.top) / z) };
     });
     const positions = stackBlocks(sizes, desired, occupied);
     entries.forEach((e, i) => this._setBoxPosition(e, positions[i].left, positions[i].top));
@@ -504,10 +518,11 @@ export class MediaController {
     if (!this.selectedImg.isConnected) { this.deselect(); return; }
     const pr = this.view.page.getBoundingClientRect();
     const ir = this.selectedImg.getBoundingClientRect();
-    this.selOverlay.style.left = `${Math.round(ir.left - pr.left)}px`;
-    this.selOverlay.style.top = `${Math.round(ir.top - pr.top)}px`;
-    this.selOverlay.style.width = `${Math.max(8, Math.round(ir.width))}px`;
-    this.selOverlay.style.height = `${Math.max(8, Math.round(ir.height))}px`;
+    const z = effectivePageZoom(this.view.page, this.view.zoom || 1);
+    this.selOverlay.style.left = `${Math.round((ir.left - pr.left) / z)}px`;
+    this.selOverlay.style.top = `${Math.round((ir.top - pr.top) / z)}px`;
+    this.selOverlay.style.width = `${Math.max(8, Math.round(ir.width / z))}px`;
+    this.selOverlay.style.height = `${Math.max(8, Math.round(ir.height / z))}px`;
     this.selOverlay.classList.toggle('kl-readonly', !!this.view.readOnly);
   }
 
@@ -569,7 +584,8 @@ export class MediaController {
     this._cancelDrag = cleanup;
 
     const onMove = (ev) => {
-      const { width, height } = scaleDimensionsByCorner(startW, startH, ev.clientX - startX, ev.clientY - startY, corner);
+      const z = effectivePageZoom(this.view.page, this.view.zoom || 1);
+      const { width, height } = scaleDimensionsByCorner(startW, startH, (ev.clientX - startX) / z, (ev.clientY - startY) / z, corner);
       img.setAttribute('width', String(width));
       img.setAttribute('height', String(height));
       img.style.width = '';
@@ -611,19 +627,21 @@ export class MediaController {
     this._cancelDrag = cleanup;
 
     const onMove = (ev) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 5) return;
+      const rawDx = ev.clientX - startX;
+      const rawDy = ev.clientY - startY;
+      if (!moved && Math.hypot(rawDx, rawDy) < 5) return;
       moved = true;
+      const z = effectivePageZoom(this.view.page, this.view.zoom || 1);
       this.selOverlay.classList.add('kl-dragging');
-      this.selOverlay.style.left = `${Math.max(0, Math.round(ovLeft + dx))}px`;
-      this.selOverlay.style.top = `${Math.max(0, Math.round(ovTop + dy))}px`;
+      this.selOverlay.style.left = `${Math.max(0, Math.round(ovLeft + rawDx / z))}px`;
+      this.selOverlay.style.top = `${Math.max(0, Math.round(ovTop + rawDy / z))}px`;
     };
     const onUp = async (ev) => {
       cleanup();
       if (!moved) return;
-      const newLeft = Math.max(0, Math.round(origLeft + (ev.clientX - startX)));
-      const newTop = Math.max(80, Math.round(origTop + (ev.clientY - startY)));
+      const z = effectivePageZoom(this.view.page, this.view.zoom || 1);
+      const newLeft = Math.max(0, Math.round(origLeft + (ev.clientX - startX) / z));
+      const newTop = Math.max(80, Math.round(origTop + (ev.clientY - startY) / z));
       await this._moveFreeImage(img, box, newLeft, newTop);
     };
     target.addEventListener('pointermove', onMove);
@@ -749,13 +767,14 @@ export class MediaController {
       this._busy = true;
       try {
         const pr = this.view.page.getBoundingClientRect();
+        const z = effectivePageZoom(this.view.page, this.view.zoom || 1);
         const boxRect = (info.isBox ? info.box : img).getBoundingClientRect();
         const ir = img.getBoundingClientRect();
-        const left = boxRect.left - pr.left;
-        let top = (info.isBox ? boxRect.top : ir.top) - pr.top;
+        const left = (boxRect.left - pr.left) / z;
+        let top = ((info.isBox ? boxRect.top : ir.top) - pr.top) / z;
         const fresh = await this._recreateImage(img, { left, top, background });
         // Bild genau an alter Stelle halten (Abstände innerhalb der Box ausgleichen)
-        const dy = Math.round(ir.top - fresh.getBoundingClientRect().top);
+        const dy = Math.round((ir.top - fresh.getBoundingClientRect().top) / z);
         if (dy) {
           const entry = this.view.newMediaBoxes.find((b) => b.el === fresh.parentElement);
           top += dy;
@@ -852,9 +871,10 @@ export class MediaController {
       .sort((a, b) => a.top - b.top);
     if (!others.length) return;
     const pr = this.view.page.getBoundingClientRect();
+    const z = effectivePageZoom(this.view.page, this.view.zoom || 1);
     const rectOf = (el) => {
       const r = el.getBoundingClientRect();
-      return { left: r.left - pr.left, top: r.top - pr.top, width: r.width, height: r.height };
+      return { left: (r.left - pr.left) / z, top: (r.top - pr.top) / z, width: r.width / z, height: r.height / z };
     };
     const changed = rectOf(changedEl);
     const overlapsChanged = (b) => {

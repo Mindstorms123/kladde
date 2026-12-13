@@ -76,6 +76,9 @@ function createWindow() {
     },
   });
   win.webContents.session.setSpellCheckerLanguages(['de-DE', 'en-US']);
+  // Browser-/Pinch-Seitenzoom für die gesamte UI abschalten (Kladde zoomt nur die Notizseite im Renderer)
+  win.webContents.setVisualZoomLevelLimits(1, 1).catch?.(() => {});
+  win.webContents.setZoomFactor(1);
   win.loadFile(path.join(RENDERER, 'index.html'), process.env.KLADDE_STIFT_DIAGNOSE ? { hash: 'stiftdiagnose' } : undefined);
   win.webContents.once('did-finish-load', () => {
     if (!demo.enabled && !process.env.KLADDE_SHOT) sync.start();

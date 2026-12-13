@@ -141,16 +141,20 @@ function penLassoHover(e) {
 export class InkLayer {
   /**
    * @param {HTMLElement} host - Page element (position: relative).
-   * @param {{ scroller?: HTMLElement, onChange?: (delta: { added: Array<object>, removed: Array<object>, updated?: Array<object> }) => void, onSelectionChange?: (ids: Array<string>) => void, recognizeShapes?: boolean, snapEnabled?: boolean }} [options]
+   * @param {{ scroller?: HTMLElement, onChange?: (delta: { added: Array<object>, removed: Array<object>, updated?: Array<object> }) => void, onSelectionChange?: (ids: Array<string>) => void, onLogicalSizeChange?: (width: number, height: number) => void, zoom?: number, recognizeShapes?: boolean, snapEnabled?: boolean }} [options]
    */
-  constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {}, recognizeShapes = false, snapEnabled = true } = {}) {
+  constructor(host, { scroller = host, onChange = () => {}, onSelectionChange = () => {}, onLogicalSizeChange = () => {}, zoom = 1, recognizeShapes = false, snapEnabled = true } = {}) {
     if (!host) throw new Error('InkLayer requires a host element');
 
     this._host = host;
     this._scroller = scroller || host;
     this._onChange = typeof onChange === 'function' ? onChange : () => {};
     this._onSelectionChange = typeof onSelectionChange === 'function' ? onSelectionChange : () => {};
+    this._onLogicalSizeChange = typeof onLogicalSizeChange === 'function' ? onLogicalSizeChange : () => {};
     this._destroyed = false;
+    this._zoom = clamp(Number.isFinite(zoom) && zoom > 0 ? zoom : 1, 0.1, 10);
+    this._zoomExplicit = Number.isFinite(zoom) && zoom !== 1;
+    this._zoomRaf = null;
 
     const doc = host.ownerDocument;
     const win = doc.defaultView || globalThis;
@@ -428,11 +432,47 @@ export class InkLayer {
   }
 
   _getSnapToleranceCss(screenPx = 6) {
-    const rect = this._previewCanvas?.getBoundingClientRect?.();
-    const zoom = rect && rect.width > 0 && this._canvasCssW > 0
-      ? clamp(rect.width / this._canvasCssW, 0.1, 10)
-      : 1;
-    return screenPx / zoom;
+    return screenPx * this._getPageScale();
+  }
+
+  /** Zoomfaktor der Zeichenfläche setzen; bei immediate=false gebündelt pro Animationsbild neu rastern. */
+  setZoom(zoom, { immediate = true } = {}) {
+    if (this._destroyed) return;
+    const next = clamp(Number.isFinite(zoom) && zoom > 0 ? zoom : 1, 0.1, 10);
+    this._zoomExplicit = true;
+    const changed = Math.abs(next - this._zoom) >= 1e-6;
+    this._zoom = next;
+
+    if (immediate) {
+      if (this._zoomRaf !== null) {
+        this._win.cancelAnimationFrame?.(this._zoomRaf);
+        this._zoomRaf = null;
+      }
+      if (changed) {
+        this.redraw();
+        this._updateCursor();
+      }
+      return;
+    }
+
+    if (!changed) return;
+    if (this._zoomRaf === null && typeof this._win.requestAnimationFrame === 'function') {
+      this._zoomRaf = this._win.requestAnimationFrame(() => {
+        this._zoomRaf = null;
+        if (this._destroyed) return;
+        this.redraw();
+        this._updateCursor();
+      });
+    }
+  }
+
+  _getZoom() {
+    if (this._zoomExplicit) return this._zoom;
+    if (this._previewCanvas && this._canvasCssW > 0) {
+      const rect = this._previewCanvas.getBoundingClientRect();
+      if (rect.width > 0) return clamp(rect.width / this._canvasCssW, 0.1, 10);
+    }
+    return this._zoom || 1;
   }
 
   _getSnapViewBounds() {
@@ -727,6 +767,10 @@ export class InkLayer {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    if (this._zoomRaf !== null) {
+      this._win.cancelAnimationFrame?.(this._zoomRaf);
+      this._zoomRaf = null;
+    }
     this._cancelActiveInteractions();
 
     const pc = this._previewCanvas;
@@ -817,7 +861,7 @@ export class InkLayer {
 
   _hitTestSelection(x, y) {
     const bounds = this._getSelectionBounds();
-    return bounds ? hitTestSelectionBox(bounds, x, y, 12) : null;
+    return bounds ? hitTestSelectionBox(bounds, x, y, 12 * this._getPageScale()) : null;
   }
 
   _notifySelectionChange() {
@@ -869,6 +913,8 @@ export class InkLayer {
   }
 
   _recomputeLogicalSize() {
+    const prevW = this._logicalW;
+    const prevH = this._logicalH;
     let maxRight = 0;
     let maxBottom = 0;
     for (const s of this._strokes) {
@@ -881,6 +927,9 @@ export class InkLayer {
     this._logicalH = Math.max(MIN_LOGICAL_HEIGHT, this._baseHostH, Math.ceil(maxBottom + 300));
     this._sizer.style.width = `${this._logicalW}px`;
     this._sizer.style.height = `${this._logicalH}px`;
+    if (this._logicalW !== prevW || this._logicalH !== prevH) {
+      this._onLogicalSizeChange(this._logicalW, this._logicalH);
+    }
   }
 
   _growLogicalSizeForPoint(x, y) {
@@ -897,6 +946,7 @@ export class InkLayer {
       changed = true;
     }
     if (changed) {
+      this._onLogicalSizeChange(this._logicalW, this._logicalH);
       const rightEdge = this._canvasLeft + this._canvasCssW;
       const bottomEdge = this._canvasTop + this._canvasCssH;
       if (x > rightEdge - 64 || y > bottomEdge - 64) {
@@ -926,40 +976,45 @@ export class InkLayer {
       return { left: 0, top: 0, right: this._logicalW, bottom: this._logicalH };
     }
 
-    const originX = hostRect.left + (this._host.clientLeft || 0) - (this._host.scrollLeft || 0);
-    const originY = hostRect.top + (this._host.clientTop || 0) - (this._host.scrollTop || 0);
+    const zoom = this._getZoom();
+    const originX = hostRect.left + (this._host.clientLeft || 0) - (this._host.scrollLeft || 0) * zoom;
+    const originY = hostRect.top + (this._host.clientTop || 0) - (this._host.scrollTop || 0) * zoom;
 
-    const visLeft = clamp(scrollerRect.left - originX, 0, this._logicalW);
-    const visTop = clamp(scrollerRect.top - originY, 0, this._logicalH);
-    const visRight = clamp(scrollerRect.right - originX, visLeft, this._logicalW);
-    const visBottom = clamp(scrollerRect.bottom - originY, visTop, this._logicalH);
+    const visLeft = clamp((scrollerRect.left - originX) / zoom, 0, this._logicalW);
+    const visTop = clamp((scrollerRect.top - originY) / zoom, 0, this._logicalH);
+    const visRight = clamp((scrollerRect.right - originX) / zoom, visLeft, this._logicalW);
+    const visBottom = clamp((scrollerRect.bottom - originY) / zoom, visTop, this._logicalH);
 
     return { left: visLeft, top: visTop, right: visRight, bottom: visBottom };
   }
 
   _syncCanvasGeometry(force = false) {
-    const dpr = Math.max(1, this._win.devicePixelRatio || 1);
+    const baseDpr = Math.max(1, this._win.devicePixelRatio || 1);
+    const zoom = this._getZoom();
+    const dpr = Math.max(0.25, baseDpr * zoom);
     const vis = this._getVisibleContentRect();
     const maxCssDim = Math.floor(MAX_CANVAS_PX / dpr);
+    const bufferCss = clamp(Math.round(VIEWPORT_BUFFER_CSS / zoom), 64, 1536);
+    const edgeMarginCss = clamp(Math.round(EDGE_MARGIN_CSS / zoom), 16, 384);
 
     if (!force && dpr === this._canvasDpr && this._canvasCssW > 0 && this._canvasCssH > 0) {
-      const needLeft = vis.left < this._canvasLeft + EDGE_MARGIN_CSS && this._canvasLeft > 0;
-      const needTop = vis.top < this._canvasTop + EDGE_MARGIN_CSS && this._canvasTop > 0;
+      const needLeft = vis.left < this._canvasLeft + edgeMarginCss && this._canvasLeft > 0;
+      const needTop = vis.top < this._canvasTop + edgeMarginCss && this._canvasTop > 0;
       const needRight =
-        vis.right > this._canvasLeft + this._canvasCssW - EDGE_MARGIN_CSS &&
+        vis.right > this._canvasLeft + this._canvasCssW - edgeMarginCss &&
         this._canvasLeft + this._canvasCssW < this._logicalW;
       const needBottom =
-        vis.bottom > this._canvasTop + this._canvasCssH - EDGE_MARGIN_CSS &&
+        vis.bottom > this._canvasTop + this._canvasCssH - edgeMarginCss &&
         this._canvasTop + this._canvasCssH < this._logicalH;
       if (!needLeft && !needTop && !needRight && !needBottom) {
         return false;
       }
     }
 
-    let left = Math.max(0, Math.floor(vis.left - VIEWPORT_BUFFER_CSS));
-    let top = Math.max(0, Math.floor(vis.top - VIEWPORT_BUFFER_CSS));
-    let right = Math.min(this._logicalW, Math.ceil(vis.right + VIEWPORT_BUFFER_CSS));
-    let bottom = Math.min(this._logicalH, Math.ceil(vis.bottom + VIEWPORT_BUFFER_CSS));
+    let left = Math.max(0, Math.floor(vis.left - bufferCss));
+    let top = Math.max(0, Math.floor(vis.top - bufferCss));
+    let right = Math.min(this._logicalW, Math.ceil(vis.right + bufferCss));
+    let bottom = Math.min(this._logicalH, Math.ceil(vis.bottom + bufferCss));
 
     let cssW = Math.max(1, right - left);
     let cssH = Math.max(1, bottom - top);
@@ -1120,6 +1175,7 @@ export class InkLayer {
   _renderSnapGuides(ctx, guides) {
     if (!ctx || !Array.isArray(guides) || guides.length === 0) return;
     const dpr = this._canvasDpr || 1;
+    const ps = this._getPageScale();
     const accent = '#2f5fd0';
 
     ctx.save();
@@ -1131,16 +1187,16 @@ export class InkLayer {
     for (const g of guides) {
       if (!g) continue;
       if (g.kind === 'align' || g.kind === 'angle') {
-        ctx.setLineDash?.([5, 4]);
+        ctx.setLineDash?.([5 * ps, 4 * ps]);
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2 * ps;
         ctx.beginPath();
         ctx.moveTo(g.x1, g.y1);
         ctx.lineTo(g.x2, g.y2);
         ctx.stroke();
 
         ctx.strokeStyle = accent;
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 1 * ps;
         ctx.beginPath();
         ctx.moveTo(g.x1, g.y1);
         ctx.lineTo(g.x2, g.y2);
@@ -1149,19 +1205,19 @@ export class InkLayer {
         ctx.setLineDash?.([]);
         ctx.fillStyle = '#ffffff';
         ctx.strokeStyle = accent;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.6 * ps;
         if (typeof ctx.arc === 'function') {
           ctx.beginPath();
-          ctx.arc(g.x, g.y, 4.5, 0, Math.PI * 2);
+          ctx.arc(g.x, g.y, 4.5 * ps, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
           ctx.fillStyle = accent;
           ctx.beginPath();
-          ctx.arc(g.x, g.y, 1.5, 0, Math.PI * 2);
+          ctx.arc(g.x, g.y, 1.5 * ps, 0, Math.PI * 2);
           ctx.fill();
         } else {
-          ctx.fillRect(g.x - 4, g.y - 4, 8, 8);
-          ctx.strokeRect(g.x - 4, g.y - 4, 8, 8);
+          ctx.fillRect(g.x - 4 * ps, g.y - 4 * ps, 8 * ps, 8 * ps);
+          ctx.strokeRect(g.x - 4 * ps, g.y - 4 * ps, 8 * ps, 8 * ps);
         }
       } else if (g.kind === 'spacing' || g.kind === 'size') {
         ctx.setLineDash?.([]);
@@ -1177,18 +1233,18 @@ export class InkLayer {
           const ny = ux;
 
           ctx.strokeStyle = accent;
-          ctx.lineWidth = 1;
+          ctx.lineWidth = 1 * ps;
           ctx.beginPath();
           ctx.moveTo(seg.x1, seg.y1);
           ctx.lineTo(seg.x2, seg.y2);
-          ctx.moveTo(seg.x1 - nx * 4, seg.y1 - ny * 4);
-          ctx.lineTo(seg.x1 + nx * 4, seg.y1 + ny * 4);
-          ctx.moveTo(seg.x2 - nx * 4, seg.y2 - ny * 4);
-          ctx.lineTo(seg.x2 + nx * 4, seg.y2 + ny * 4);
+          ctx.moveTo(seg.x1 - nx * 4 * ps, seg.y1 - ny * 4 * ps);
+          ctx.lineTo(seg.x1 + nx * 4 * ps, seg.y1 + ny * 4 * ps);
+          ctx.moveTo(seg.x2 - nx * 4 * ps, seg.y2 - ny * 4 * ps);
+          ctx.lineTo(seg.x2 + nx * 4 * ps, seg.y2 + ny * 4 * ps);
 
-          if (len >= 12) {
-            const ah = 4;
-            const aw = 2.5;
+          if (len >= 12 * ps) {
+            const ah = 4 * ps;
+            const aw = 2.5 * ps;
             ctx.moveTo(seg.x1 + ux * ah + nx * aw, seg.y1 + uy * ah + ny * aw);
             ctx.lineTo(seg.x1, seg.y1);
             ctx.lineTo(seg.x1 + ux * ah - nx * aw, seg.y1 + uy * ah - ny * aw);
@@ -1202,18 +1258,19 @@ export class InkLayer {
           if (g.kind === 'spacing' && typeof ctx.fillText === 'function') {
             const mx = (seg.x1 + seg.x2) / 2;
             const my = (seg.y1 + seg.y2) / 2;
-            ctx.font = '600 10px system-ui, sans-serif';
+            const fontPx = Math.max(4, Math.round(10 * ps * 10) / 10);
+            ctx.font = `600 ${fontPx}px system-ui, sans-serif`;
             const tw = typeof ctx.measureText === 'function'
               ? ctx.measureText(labelText).width
-              : labelText.length * 6;
-            const pw = tw + 6;
-            const ph = 13;
+              : labelText.length * 6 * ps;
+            const pw = tw + 6 * ps;
+            const ph = 13 * ps;
             ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
             ctx.fillRect(mx - pw / 2, my - ph / 2, pw, ph);
             ctx.fillStyle = accent;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(labelText, mx, my + 0.5);
+            ctx.fillText(labelText, mx, my + 0.5 * ps);
           }
         }
       }
@@ -1226,6 +1283,7 @@ export class InkLayer {
     const pos = this._eraserCursorPos;
     if (!pos) return;
     const dpr = this._canvasDpr || 1;
+    const ps = this._getPageScale();
     const r = this._getEraserRadius();
     const isArea = this._eraserMode === 'area';
 
@@ -1254,27 +1312,27 @@ export class InkLayer {
     ctx.fillStyle = isArea ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.12)';
     ctx.fill();
 
-    if (!isArea) ctx.setLineDash?.([3, 3]);
+    if (!isArea) ctx.setLineDash?.([3 * ps, 3 * ps]);
     traceCircle();
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.6 * ps;
     ctx.stroke();
 
     traceCircle();
     ctx.strokeStyle = '#222222';
-    ctx.lineWidth = 1.25;
+    ctx.lineWidth = 1.25 * ps;
     ctx.stroke();
     ctx.setLineDash?.([]);
 
     if (!isArea) {
-      const d = 3;
+      const d = 3 * ps;
       ctx.beginPath();
       ctx.moveTo(pos.x - d, pos.y - d);
       ctx.lineTo(pos.x + d, pos.y + d);
       ctx.moveTo(pos.x + d, pos.y - d);
       ctx.lineTo(pos.x - d, pos.y + d);
       ctx.strokeStyle = '#222222';
-      ctx.lineWidth = 1.25;
+      ctx.lineWidth = 1.25 * ps;
       ctx.stroke();
     }
 
@@ -1290,7 +1348,7 @@ export class InkLayer {
     }
 
     const pos = this._eraserCursorPos;
-    const r = this._getEraserRadius() + 4;
+    const r = this._getEraserRadius() + 4 * this._getPageScale();
     const currRect = {
       left: pos.x - r,
       top: pos.y - r,
@@ -1360,6 +1418,7 @@ export class InkLayer {
   _drawSelectionOverlay(ctx, strokes) {
     if (!strokes || strokes.length === 0) return;
     const dpr = this._canvasDpr || 1;
+    const ps = this._getPageScale();
     const bounds = strokesBounds(strokes, 6);
 
     ctx.save();
@@ -1370,7 +1429,7 @@ export class InkLayer {
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.strokeStyle = 'rgba(47, 95, 208, 0.42)';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 4 * ps;
     for (const s of strokes) {
       const outline = strokeOutline(s);
       if (outline.length < 3) continue;
@@ -1387,23 +1446,23 @@ export class InkLayer {
     ctx.fillStyle = 'rgba(47, 95, 208, 0.04)';
     ctx.fillRect(bounds.left, bounds.top, bounds.width, bounds.height);
 
-    ctx.setLineDash?.([5, 4]);
+    ctx.setLineDash?.([5 * ps, 4 * ps]);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.5 * ps;
     ctx.strokeRect(bounds.left, bounds.top, bounds.width, bounds.height);
 
     ctx.strokeStyle = '#2f5fd0';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.5 * ps;
     ctx.strokeRect(bounds.left, bounds.top, bounds.width, bounds.height);
     ctx.setLineDash?.([]);
 
     // Corner handles
-    const handleSize = 9;
+    const handleSize = 9 * ps;
     const half = handleSize / 2;
     const corners = selectionBoxCorners(bounds);
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#2f5fd0';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.5 * ps;
     for (const key of ['nw', 'ne', 'sw', 'se']) {
       const c = corners[key];
       ctx.fillRect(c.x - half, c.y - half, handleSize, handleSize);
@@ -1451,6 +1510,7 @@ export class InkLayer {
     if (pts.length < 2) return;
 
     const dpr = this._canvasDpr || 1;
+    const ps = this._getPageScale();
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.translate(-this._canvasLeft, -this._canvasTop);
@@ -1467,13 +1527,13 @@ export class InkLayer {
     ctx.fillStyle = 'rgba(47, 95, 208, 0.08)';
     ctx.fill();
 
-    ctx.setLineDash?.([6, 4]);
+    ctx.setLineDash?.([6 * ps, 4 * ps]);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 3 * ps;
     ctx.stroke();
 
     ctx.strokeStyle = '#2f5fd0';
-    ctx.lineWidth = 1.75;
+    ctx.lineWidth = 1.75 * ps;
     ctx.stroke();
     ctx.restore();
   }
@@ -1586,8 +1646,9 @@ export class InkLayer {
 
   _eventToPoint(e) {
     const rect = this._previewCanvas.getBoundingClientRect();
-    const scaleX = rect.width > 0 ? this._canvasCssW / rect.width : 1;
-    const scaleY = rect.height > 0 ? this._canvasCssH / rect.height : 1;
+    const fallback = 1 / this._getZoom();
+    const scaleX = rect.width > 0 ? this._canvasCssW / rect.width : fallback;
+    const scaleY = rect.height > 0 ? this._canvasCssH / rect.height : fallback;
     const x = (e.clientX - rect.left) * scaleX + this._canvasLeft;
     const y = (e.clientY - rect.top) * scaleY + this._canvasTop;
     const p =
@@ -2222,10 +2283,11 @@ export class InkLayer {
     }
 
     if (this._activeMode === 'lasso-draw') {
+      const minStep = 2 * this._getPageScale();
       for (const ev of events) {
         const pt = this._eventToPoint(ev);
         const last = this._lassoPoints[this._lassoPoints.length - 1];
-        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 2) {
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minStep) {
           this._lassoPoints.push({ x: pt.x, y: pt.y });
         }
       }
@@ -2265,7 +2327,7 @@ export class InkLayer {
         lastPt &&
         this._holdShapeState &&
         Math.hypot(lastPt.x - this._holdShapeState.anchor.x, lastPt.y - this._holdShapeState.anchor.y) >
-          HOLD_MOVE_TOLERANCE_PX
+          HOLD_MOVE_TOLERANCE_PX * this._getPageScale()
       ) {
         this._resetHoldShapeTimer(lastPt);
       }
@@ -2864,10 +2926,14 @@ export class InkLayer {
   }
 
   _getPageScale() {
-    if (!this._previewCanvas || this._canvasCssW <= 0 || this._canvasCssH <= 0) return 1;
-    const rect = this._previewCanvas.getBoundingClientRect();
-    if (!(rect.width > 0 && rect.height > 0)) return 1;
-    return (this._canvasCssW / rect.width + this._canvasCssH / rect.height) / 2;
+    if (this._zoomExplicit) return 1 / this._zoom;
+    if (this._previewCanvas && this._canvasCssW > 0 && this._canvasCssH > 0) {
+      const rect = this._previewCanvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        return (this._canvasCssW / rect.width + this._canvasCssH / rect.height) / 2;
+      }
+    }
+    return 1;
   }
 
   _getEraserRadius() {

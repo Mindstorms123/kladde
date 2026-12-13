@@ -6,6 +6,7 @@ import {
   htmlObjectAttrs, isHtmlBoxDataId, isHtmlFile, previewDataId, previewImgAttrs, resizeBy,
 } from './logic.js';
 import { findFreeSpot, PAGE_MARGIN_LEFT } from '../media/logic.js';
+import { effectivePageZoom } from '../zoom-logic.js';
 
 const uid = () => crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 const api = () => window.kladde?.html;
@@ -108,12 +109,18 @@ export class HtmlEmbedController {
 
   _freePosition(target) {
     if (target && Number.isFinite(target.left)) return { left: target.left, top: target.top };
+    const z = effectivePageZoom(this.page, this.view.zoom || 1);
     if (target?.outline?.isConnected) {
       const pr = this.page.getBoundingClientRect();
       const r = (target.afterBlock || target.outline).getBoundingClientRect();
-      return { left: Math.max(24, Math.round(target.outline.getBoundingClientRect().left - pr.left)), top: Math.round(r.bottom - pr.top + 16) };
+      return {
+        left: Math.max(24, Math.round((target.outline.getBoundingClientRect().left - pr.left) / z)),
+        top: Math.round((r.bottom - pr.top) / z + 16),
+      };
     }
-    return { left: PAGE_MARGIN_LEFT, top: Math.max(120, Math.round((this.view.scroller?.scrollTop || 0) + 60)) };
+    const padTop = this.view.getPageOffset?.().top || 0;
+    const scrollLogicalTop = Math.max(0, (this.view.scroller?.scrollTop || 0) / z - padTop);
+    return { left: PAGE_MARGIN_LEFT, top: Math.max(120, Math.round(scrollLogicalTop + 60)) };
   }
 
   /** Neue (ungespeicherte) Box mit Vorschaubild + Anhang anlegen. */
@@ -477,7 +484,8 @@ export class HtmlEmbedController {
     try { t.setPointerCapture(e.pointerId); } catch {}
     em.wrap.classList.add('kl-html-zieht');
     const move = (ev) => {
-      const s = resizeBy(sw, sh, ev.clientX - sx, ev.clientY - sy);
+      const z = effectivePageZoom(this.page, this.view.zoom || 1);
+      const s = resizeBy(sw, sh, (ev.clientX - sx) / z, (ev.clientY - sy) / z);
       em.width = s.width;
       em.height = s.height;
       this._applySize(em);
@@ -510,10 +518,13 @@ export class HtmlEmbedController {
     let moved = false;
     try { t.setPointerCapture(e.pointerId); } catch {}
     const move = (ev) => {
-      dx = ev.clientX - sx;
-      dy = ev.clientY - sy;
-      if (!moved && Math.hypot(dx, dy) < 5) return;
+      const rawDx = ev.clientX - sx;
+      const rawDy = ev.clientY - sy;
+      if (!moved && Math.hypot(rawDx, rawDy) < 5) return;
       moved = true;
+      const z = effectivePageZoom(this.page, this.view.zoom || 1);
+      dx = rawDx / z;
+      dy = rawDy / z;
       em.wrap.classList.add('kl-html-zieht');
       em.el.style.transform = `translate(${dx}px, ${dy}px)`;
     };

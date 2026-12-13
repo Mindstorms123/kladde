@@ -11,6 +11,7 @@ import {
 } from './pdf-sheets.js';
 import { normalizePaper, paperSvgMarkup, PAPER_TOP, MARGIN_X } from '../paper/patterns.js';
 import { strokesBounds } from '../ink/render.js';
+import { effectivePageZoom } from '../zoom-logic.js';
 
 /** Platz unter dem letzten Blatt für „+ Blatt darunter“ */
 const BELOW = 110;
@@ -116,11 +117,12 @@ export function measureContentBoxes(view) {
   const page = view.page;
   if (!page) return [];
   const pr = page.getBoundingClientRect();
+  const z = effectivePageZoom(page, view.zoom || 1);
   const boxes = [];
   const add = (el, kind) => {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) return;
-    boxes.push({ left: r.left - pr.left, top: r.top - pr.top, width: r.width, height: r.height, kind, el });
+    boxes.push({ left: (r.left - pr.left) / z, top: (r.top - pr.top) / z, width: r.width / z, height: r.height / z, kind, el });
   };
   if (view.titleInput?.parentElement) add(view.titleInput.parentElement, 'title');
   for (const el of view.contentEl?.children || []) {
@@ -249,7 +251,8 @@ export class SeitenController {
     const { height } = sheetSizePx(this.layout.format, this.layout.orientation);
     const sc = this.view.scroller;
     const pageTop = this.page.offsetTop;
-    if (sc) sc.scrollTo({ left: sc.scrollLeft, top: pageTop + (n - 1) * height - 40, behavior: 'smooth' });
+    const z = effectivePageZoom(this.page, this.view.zoom || 1);
+    if (sc) sc.scrollTo({ left: sc.scrollLeft, top: pageTop + ((n - 1) * height - 40) * z, behavior: 'smooth' });
     return true;
   }
 
@@ -381,9 +384,10 @@ export class SeitenController {
     const page = this.page;
     const contentEl = this.view.contentEl;
     const pr = page.getBoundingClientRect();
+    const z = effectivePageZoom(page, this.view.zoom || 1);
     const rel = (el) => {
       const r = el.getBoundingClientRect();
-      return { left: r.left - pr.left, top: r.top - pr.top, width: r.width, height: r.height };
+      return { left: (r.left - pr.left) / z, top: (r.top - pr.top) / z, width: r.width / z, height: r.height / z };
     };
 
     const hasPdfAttachment = !!contentEl?.querySelector('object[type="application/pdf"], object[data-attachment$=".pdf" i]');
@@ -464,6 +468,7 @@ export class SeitenController {
     page.classList.toggle('kl-seitenmodus', !!this.layout);
     const baseStrokes = this.view.getPageBaseStrokes?.() ?? [];
 
+    const wasPdf = page.classList.contains('kl-seitenmodus-pdf');
     if (!this.layout) {
       page.classList.remove('kl-seitenmodus-pdf');
       this._restorePageCoordsOnInk(baseStrokes);
@@ -475,6 +480,7 @@ export class SeitenController {
       this._rendered = '';
       this.effective = 0;
       this.issues = [];
+      if (wasPdf) this.view._syncZoomLayout?.();
       return;
     }
 
@@ -557,7 +563,9 @@ export class SeitenController {
     }
 
     this._renderUi();
+    const isPdf = page.classList.contains('kl-seitenmodus-pdf');
     if (before !== this.effective && !force) this.view._fitPage();
+    else if (wasPdf !== isPdf) this.view._syncZoomLayout?.();
   }
 
   _renderSheets(paper, pdfSheets = null) {
