@@ -18,6 +18,7 @@ import * as htmlEmbed from './html-embed/index.js';
 import { HTML_SCHEME, createThrottle } from './html-embed/logic.js';
 import { renderPdf, printHtml, capturePng, MAX_PDF_PX } from './export/render.js';
 import { saveExportFiles } from './export/files.js';
+import { createUpdateManager, readPackageType } from './updater.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RENDERER = path.join(here, '..', 'renderer');
@@ -57,6 +58,21 @@ const sync = createSyncManager({
   onUpdated: (u) => sendToRenderer('sync:updated', u),
 });
 
+const updater = createUpdateManager({
+  appVersion: app.getVersion(),
+  isPackaged: app.isPackaged,
+  platform: process.platform,
+  env: process.env,
+  packageType: app.isPackaged ? readPackageType() : '',
+  demoEnabled: demo.enabled,
+  getConfig,
+  setConfig,
+  onState: (s) => sendToRenderer('updater:state', s),
+  onRequestCloseForRestart: () => {
+    if (win && !win.isDestroyed()) win.close();
+  },
+});
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1400,
@@ -81,7 +97,13 @@ function createWindow() {
   win.webContents.setZoomFactor(1);
   win.loadFile(path.join(RENDERER, 'index.html'), process.env.KLADDE_STIFT_DIAGNOSE ? { hash: 'stiftdiagnose' } : undefined);
   win.webContents.once('did-finish-load', () => {
-    if (!demo.enabled && !process.env.KLADDE_SHOT) sync.start();
+    if (!demo.enabled && !process.env.KLADDE_SHOT) {
+      sync.start();
+      updater.start();
+    }
+  });
+  win.on('closed', () => {
+    win = null;
   });
   if (process.env.KLADDE_STIFT_DIAGNOSE) {
     win.webContents.on('console-message', (e) => { if (e.message.startsWith('[stift]')) console.log(e.message); });
@@ -139,6 +161,7 @@ function createWindow() {
       detail: 'Kladde versucht gerade zu speichern. „Abbrechen“ lässt das Fenster offen (danach erneut schließen); „Ohne Speichern beenden“ verwirft die Änderungen.',
     });
     if (choice === 1) e.preventDefault(); // preventDefault ignoriert hier das beforeunload → Fenster schließt
+    else updater.cancelPendingRestart();
   });
   win.webContents.on('context-menu', (_e, params) => {
     const items = [];
@@ -620,7 +643,17 @@ function registerIpc() {
     ozone: app.commandLine.getSwitchValue('ozone-platform') || 'auto',
     electron: process.versions.electron,
     demo: demo.enabled,
+    flatpak: Boolean(process.env.FLATPAK_ID),
   })));
+
+  ipcMain.handle('updater:getState', wrap(async () => updater.getState()));
+  ipcMain.handle('updater:check', wrap(async (opts = {}) => updater.check(opts || {})));
+  ipcMain.handle('updater:download', wrap(async () => updater.download()));
+  ipcMain.handle('updater:cancelDownload', wrap(async () => updater.cancelDownload()));
+  ipcMain.handle('updater:skipVersion', wrap(async (version) => updater.skipVersion(version)));
+  ipcMain.handle('updater:remindLater', wrap(async () => updater.remindLater()));
+  ipcMain.handle('updater:installOnQuit', wrap(async () => updater.installOnQuit()));
+  ipcMain.handle('updater:installNow', wrap(async () => updater.installNow()));
 
   if (demo.enabled) {
     ipcMain.handle('demo:setOffline', wrap(async (v) => demo.setOffline(v)));
@@ -668,5 +701,32 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   sync.stop();
+  updater.stop();
+  if (updater.hasPendingInstallOnClose()) {
+    const res = updater.runInstallOnClose();
+    if (!res.ok) {
+      const choice = dialog.showMessageBoxSync({
+        type: 'error',
+        buttons: ['Release-Seite öffnen', 'Kladde wieder öffnen', 'Beenden'],
+        defaultId: 0,
+        cancelId: 2,
+        title: 'Update konnte nicht installiert werden',
+        message: res.error.message,
+        detail: res.error.detail
+          ? `Technische Details: ${res.error.detail}\n\nRelease-Seite: ${res.error.releaseUrl}`
+          : `Release-Seite: ${res.error.releaseUrl}`,
+      });
+      if (choice === 0) {
+        openExternal(res.error.releaseUrl);
+        app.quit();
+        return;
+      }
+      if (choice === 1) {
+        createWindow();
+        return;
+      }
+    }
+    if (res.ok) return;
+  }
   app.quit();
 });

@@ -1,7 +1,7 @@
 {
   "name": "kladde",
   "productName": "Kladde",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Linux-Client für OneNote-Notizbücher über Microsoft Graph, mit Stiftunterstützung",
   "main": "src/main/main.js",
   "type": "module",
@@ -17,7 +17,8 @@
     "flatpak": "bash scripts/pakete/flatpak.sh"
   },
   "dependencies": {
-    "@azure/msal-node": "^5.2.4"
+    "@azure/msal-node": "^5.2.4",
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "electron": "^45.7.0",

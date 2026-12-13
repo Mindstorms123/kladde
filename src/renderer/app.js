@@ -1217,6 +1217,11 @@ $('#sync').addEventListener('click', async () => {
 $('#neue-seite').addEventListener('click', () => newPage());
 $('#seiten-filter').addEventListener('input', () => renderPages());
 $('#konto').addEventListener('click', () => openAccount());
+$('#update-anzeige').addEventListener('click', () => openUpdateDialog());
+$('#update-release-link').addEventListener('click', (e) => {
+  e.preventDefault();
+  k.app.openExternal(e.currentTarget.href).catch(() => {});
+});
 $('#zoom-anzeige').addEventListener('click', () => {
   if (state.page && view.page) view.resetZoom();
 });
@@ -1337,12 +1342,18 @@ async function login() {
 }
 
 async function openAccount() {
-  const [st, cfg, info] = await Promise.all([k.auth.status(), k.config.get(), k.app.info()]);
+  const [st, cfg, info, upd] = await Promise.all([
+    k.auth.status(),
+    k.config.get(),
+    k.app.info(),
+    k.updater.getState().catch(() => null),
+  ]);
   $('#konto-info').textContent = st.signedIn ? `Angemeldet als ${st.account.name} (${st.account.username})` : (st.configured ? 'Nicht angemeldet.' : 'Noch keine Client-ID eingetragen.');
   $('#speicher-info').textContent = st.storageBackend === 'basic_text'
     ? 'Achtung: Kein Schlüsselbund gefunden – die Anmeldung wird nur schwach verschlüsselt gespeichert.'
     : `Anmeldung gespeichert über: ${st.storageBackend}`;
   $('#app-info').textContent = `Kladde ${info.version} · Electron ${info.electron} · Sitzung ${info.platform || '?'} · Darstellung ${info.ozone}`;
+  $('#update-info').textContent = formatUpdateSummary(upd);
   $('#x11').checked = cfg.forceX11;
   $('#auto-stift').checked = view.autoPen;
   $('#abmelden-knopf').hidden = !st.signedIn;
@@ -1357,6 +1368,7 @@ async function openAccount() {
       if (await leavePage()) await k.config.set({ forceX11: $('#x11').checked });
       return;
     }
+    if (d.returnValue === 'updates') checkForUpdatesManually();
     if (d.returnValue === 'einrichten') openSetup();
     if (d.returnValue === 'anmelden') login();
     if (d.returnValue === 'abmelden') {
@@ -1374,10 +1386,290 @@ async function openAccount() {
   }, { once: true });
 }
 
+// ---------- Updates ----------
+let updateState = null;
+let lastUpdatePromptNonce = 0;
+let pendingUpdatePopup = false;
+
+function formatBytesMb(bytes) {
+  return `${(bytes / (1024 * 1024)).toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`;
+}
+
+function packageKindLabel(cap) {
+  const knd = cap?.kind;
+  if (knd === 'appimage') return 'AppImage';
+  if (knd === 'deb') return 'DEB-Paket';
+  if (knd === 'rpm') return 'RPM-Paket';
+  if (knd === 'flatpak') return 'Flatpak';
+  if (knd === 'unpacked') return 'Entwicklungs-Build';
+  return 'Archiv';
+}
+
+function formatUpdateSummary(upd) {
+  if (!upd) return '';
+  const pkg = packageKindLabel(upd.capability);
+  if (upd.capability?.kind === 'flatpak') return `Paket: ${pkg} · Updates erfolgen über Flatpak`;
+  if (!upd.capability?.supported) return `Paket: ${pkg} · Automatische Updates inaktiv`;
+  if (upd.status === 'downloaded') return `Paket: ${pkg} · Update ${upd.availableVersion} bereit zur Installation`;
+  if (upd.status === 'downloading') return `Paket: ${pkg} · Lädt Update ${upd.availableVersion} (${Math.round(upd.progress?.percent || 0)} %)`;
+  if (upd.status === 'available') return `Paket: ${pkg} · Version ${upd.availableVersion} verfügbar`;
+  return `Paket: ${pkg} · Installierte Version: ${upd.currentVersion}`;
+}
+
+function renderUpdateBadge(st) {
+  const btn = $('#update-anzeige');
+  if (!btn || !st) return;
+  btn.classList.remove('bereit');
+  if (st.status === 'downloading') {
+    const pct = Math.round(st.progress?.percent || 0);
+    btn.textContent = `⬇ Update ${pct} %`;
+    btn.title = `Lade Kladde ${st.availableVersion} herunter (${pct} %)`;
+    btn.classList.remove('versteckt');
+    return;
+  }
+  if (st.status === 'downloaded') {
+    btn.textContent = st.installOnQuit ? `Update ${st.availableVersion} beim Beenden` : `↻ Neustart für ${st.availableVersion}`;
+    btn.title = `Kladde ${st.availableVersion} ist heruntergeladen – klicken für Installationsoptionen`;
+    btn.classList.add('bereit');
+    btn.classList.remove('versteckt');
+    return;
+  }
+  if (st.status === 'available') {
+    btn.textContent = `Update ${st.availableVersion}`;
+    btn.title = `Kladde ${st.availableVersion} ist verfügbar`;
+    btn.classList.remove('versteckt');
+    return;
+  }
+  btn.classList.add('versteckt');
+}
+
+function makeUpdateBtn(label, { primary = false, danger = false, onClick } = {}) {
+  const btn = el('button', { type: 'button', text: label, onclick: onClick });
+  if (primary) btn.classList.add('primaer');
+  if (danger) btn.classList.add('gefahr');
+  return btn;
+}
+
+function renderUpdateDialog(st) {
+  if (!st) return;
+  const d = $('#update-dialog');
+  const titleEl = $('#update-titel');
+  const msgEl = $('#update-nachricht');
+  const verEl = $('#update-version-info');
+  const notesBox = $('#update-notes-box');
+  const notesEl = $('#update-notes');
+  const progBox = $('#update-fortschritt-box');
+  const progEl = $('#update-fortschritt');
+  const progText = $('#update-fortschritt-text');
+  const errBox = $('#update-fehler-box');
+  const errDetail = $('#update-fehler-detail');
+  const linkRow = $('#update-release-link-zeile');
+  const linkEl = $('#update-release-link');
+  const hintEl = $('#update-hinweis');
+  const btnsEl = $('#update-knoepfe');
+
+  notesBox.hidden = true;
+  progBox.hidden = true;
+  errBox.hidden = true;
+  linkRow.hidden = true;
+  hintEl.hidden = true;
+  btnsEl.replaceChildren();
+
+  const pkgLabel = packageKindLabel(st.capability);
+  verEl.textContent = `Installierte Version: ${st.currentVersion} · Paketformat: ${pkgLabel}`;
+
+  const showNotes = Boolean(st.releaseNotes) && ['available', 'downloading', 'downloaded'].includes(st.status);
+  if (showNotes) {
+    notesEl.textContent = st.releaseNotes;
+    notesBox.hidden = false;
+  }
+
+  const releaseUrl = st.error?.releaseUrl || st.releaseUrl || 'https://github.com/Mindstorms123/kladde/releases';
+  linkEl.href = releaseUrl;
+
+  if (st.status === 'checking') {
+    titleEl.textContent = 'Nach Updates suchen';
+    msgEl.textContent = 'Suche auf GitHub nach einer neuen Version von Kladde …';
+    progEl.removeAttribute('value');
+    progBox.hidden = false;
+    progText.textContent = 'Verbindung zu GitHub wird hergestellt …';
+    btnsEl.append(makeUpdateBtn('Schließen', { onClick: () => d.close() }));
+    return;
+  }
+
+  if (st.status === 'up-to-date') {
+    titleEl.textContent = 'Kladde ist aktuell';
+    msgEl.textContent = `Du verwendest bereits die aktuelle Version (Kladde ${st.currentVersion}).`;
+    btnsEl.append(makeUpdateBtn('Schließen', { primary: true, onClick: () => d.close() }));
+    return;
+  }
+
+  if (st.status === 'unsupported') {
+    titleEl.textContent = st.capability?.kind === 'flatpak' ? 'Updates über Flatpak' : 'Automatische Updates nicht verfügbar';
+    msgEl.textContent = st.capability?.message || 'In dieser Umgebung ist kein Selbst-Update aktiv.';
+    linkRow.hidden = false;
+    btnsEl.append(makeUpdateBtn('Schließen', { primary: true, onClick: () => d.close() }));
+    return;
+  }
+
+  if (st.status === 'available') {
+    titleEl.textContent = 'Update verfügbar';
+    msgEl.textContent = `Kladde ${st.availableVersion} ist verfügbar (installiert: ${st.currentVersion}).`;
+    linkRow.hidden = false;
+    if (st.capability?.usesRootPrompt) {
+      hintEl.textContent = 'Hinweis: Für DEB-/RPM-Pakete wird bei der Installation eine Administrator-Berechtigung (pkexec) abgefragt.';
+      hintEl.hidden = false;
+    }
+    btnsEl.append(
+      makeUpdateBtn('Diese Version überspringen', {
+        onClick: () => {
+          k.updater.skipVersion(st.availableVersion).catch(() => {});
+          d.close();
+        },
+      }),
+      makeUpdateBtn('Später erinnern', {
+        onClick: () => {
+          k.updater.remindLater().catch(() => {});
+          d.close();
+        },
+      }),
+      makeUpdateBtn('Jetzt aktualisieren', {
+        primary: true,
+        onClick: () => { k.updater.download().catch(() => {}); },
+      }),
+    );
+    return;
+  }
+
+  if (st.status === 'downloading') {
+    const p = st.progress || { percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 };
+    const pct = Math.max(0, Math.min(100, Math.round(p.percent || 0)));
+    titleEl.textContent = 'Update wird heruntergeladen';
+    msgEl.textContent = `Lade Kladde ${st.availableVersion} herunter …`;
+    progEl.value = pct;
+    progBox.hidden = false;
+    const parts = [`${pct} %`];
+    if (p.total > 0) parts.push(`${formatBytesMb(p.transferred)} / ${formatBytesMb(p.total)}`);
+    if (p.bytesPerSecond > 0) parts.push(`${formatBytesMb(p.bytesPerSecond)}/s`);
+    progText.textContent = parts.join(' · ');
+    btnsEl.append(
+      makeUpdateBtn('Abbrechen', {
+        onClick: () => { k.updater.cancelDownload().catch(() => {}); },
+      }),
+      makeUpdateBtn('Im Hintergrund laden', {
+        onClick: () => d.close(),
+      }),
+    );
+    return;
+  }
+
+  if (st.status === 'downloaded') {
+    titleEl.textContent = 'Update bereit zur Installation';
+    msgEl.textContent = `Kladde ${st.availableVersion} wurde heruntergeladen (installiert: ${st.currentVersion}).`;
+    hintEl.textContent = st.capability?.usesRootPrompt
+      ? 'Bei der Installation wird die System-Berechtigung (pkexec) abgefragt. Ungespeicherte Notizänderungen werden vor dem Schließen geschützt.'
+      : 'Ungespeicherte Notizänderungen werden vor dem Neustart automatisch geprüft.';
+    hintEl.hidden = false;
+    btnsEl.append(
+      makeUpdateBtn('Beim Beenden installieren', {
+        onClick: () => {
+          k.updater.installOnQuit().catch(() => {});
+          d.close();
+          status(`Update ${st.availableVersion} wird beim Beenden installiert`);
+        },
+      }),
+      makeUpdateBtn('Jetzt neu starten und installieren', {
+        primary: true,
+        onClick: () => {
+          d.close();
+          k.updater.installNow().catch(() => {});
+        },
+      }),
+    );
+    return;
+  }
+
+  if (st.status === 'error') {
+    titleEl.textContent = 'Update fehlgeschlagen';
+    msgEl.textContent = st.error?.message || 'Beim Aktualisieren ist ein Fehler aufgetreten.';
+    if (st.error?.detail) {
+      errDetail.textContent = `Details: ${st.error.detail}`;
+      errBox.hidden = false;
+    }
+    linkRow.hidden = false;
+    btnsEl.append(
+      makeUpdateBtn('Erneut suchen', {
+        onClick: () => { k.updater.check({ manual: true }).catch(() => {}); },
+      }),
+      makeUpdateBtn('Schließen', { primary: true, onClick: () => d.close() }),
+    );
+    return;
+  }
+
+  titleEl.textContent = 'Updates';
+  msgEl.textContent = `Installierte Version: ${st.currentVersion}.`;
+  btnsEl.append(
+    makeUpdateBtn('Nach Updates suchen…', {
+      primary: true,
+      onClick: () => { k.updater.check({ manual: true }).catch(() => {}); },
+    }),
+    makeUpdateBtn('Schließen', { onClick: () => d.close() }),
+  );
+}
+
+function openUpdateDialog() {
+  if (!updateState) return;
+  pendingUpdatePopup = false;
+  renderUpdateDialog(updateState);
+  const d = $('#update-dialog');
+  if (!d.open) d.showModal();
+}
+
+function handleUpdateState(st, { forceOpen = false } = {}) {
+  if (!st) return;
+  updateState = st;
+  renderUpdateBadge(st);
+  const d = $('#update-dialog');
+  if (d.open) {
+    renderUpdateDialog(st);
+    return;
+  }
+  const shouldPrompt = forceOpen || (st.promptNonce > lastUpdatePromptNonce);
+  lastUpdatePromptNonce = Math.max(lastUpdatePromptNonce, st.promptNonce || 0);
+  if (!shouldPrompt) return;
+  const openOther = document.querySelector('dialog[open]');
+  if (openOther && !st.manual) {
+    pendingUpdatePopup = true;
+    return;
+  }
+  openUpdateDialog();
+}
+
+async function checkForUpdatesManually() {
+  try {
+    const st = await k.updater.check({ manual: true });
+    handleUpdateState(st, { forceOpen: true });
+  } catch (e) {
+    fehler(e, 'Update-Suche');
+  }
+}
+
+document.querySelectorAll('dialog').forEach((dlg) => {
+  if (dlg.id === 'update-dialog') return;
+  dlg.addEventListener('close', () => {
+    if (pendingUpdatePopup && !document.querySelector('dialog[open]')) {
+      pendingUpdatePopup = false;
+      openUpdateDialog();
+    }
+  });
+});
+
 // ---------- Start ----------
 (async function start() {
   view.autoPen = localStorage.getItem('autoPen') !== '0';
   showMode('text');
+  k.updater.onState((st) => handleUpdateState(st));
+  k.updater.getState().then((st) => handleUpdateState(st)).catch(() => {});
   k.sync.onProgress((p) => renderSyncStatus(p));
   k.sync.onUpdated((u) => {
     if (!u) return;

@@ -87,6 +87,20 @@ button.gefahr { background: var(--gefahr); color: #fff; }
 #speichern:not(:disabled) { background: var(--akzent); color: #fff; }
 .warteschlange { background: #f3e4b8; border: 1px solid #d1b567; color: #5c4300; font-size: 13px; font-weight: 600; }
 .warteschlange.versteckt { display: none; }
+.update-anzeige {
+  background: #e6eefc;
+  border: 1px solid #9ab4e8;
+  color: var(--tinte-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.update-anzeige.bereit {
+  background: #e3f3e6;
+  border-color: #7ab987;
+  color: #1c5929;
+}
+.update-anzeige.versteckt { display: none; }
 
 /* Globale Suche */
 .suche-box { position: relative; min-width: 90px; flex: 1 1 220px; max-width: 300px; }
@@ -720,3 +734,35 @@ dialog code { background: var(--papier); padding: 1px 4px; border-radius: 4px; }
 #ausgabe-dialog label input[type=radio], #ausgabe-dialog label input[type=checkbox] { display: inline-block; width: auto; margin: 0; padding: 0; flex: none; }
 #ausgabe-dialog label select, #ausgabe-dialog .unter select { display: inline-block; width: auto; margin: 0; padding: 3px 6px; border: 1px solid var(--linie); border-radius: 6px; background: #fff; }
 #ausgabe-dialog h2 { margin-bottom: 12px; }
+
+/* Update-Dialog */
+#update-dialog { min-width: 420px; max-width: 540px; }
+#update-dialog [hidden] { display: none !important; }
+.update-notes-box {
+  margin: 12px 0;
+  border: 1px solid var(--linie);
+  border-radius: 8px;
+  background: var(--papier);
+  padding: 8px 10px;
+}
+.update-notes-label { font-size: 12px; font-weight: 600; color: var(--grau); margin-bottom: 4px; }
+.update-notes {
+  max-height: 180px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.update-fortschritt-box { margin: 12px 0; display: flex; flex-direction: column; gap: 6px; }
+.update-fortschritt-box progress { width: 100%; height: 14px; accent-color: var(--akzent); }
+.update-fehler-box {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid #e4b5b2;
+  border-radius: 8px;
+  background: #fdf2f1;
+  color: var(--gefahr);
+}
+.update-fehler-box p { margin: 0; }
+#update-release-link { color: var(--akzent); }

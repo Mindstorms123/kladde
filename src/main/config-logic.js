@@ -13,7 +13,14 @@ export const CONFIG_DEFAULTS = {
   forceX11: false,       // Fallback, falls der Stiftdruck unter Wayland fehlt
   autosaveSeconds: 4,
   closedNotebooks: [],   // IDs geschlossener Notizbücher (ausgeblendet und nicht synchronisiert)
+  skippedUpdateVersion: '', // Vom Benutzer übersprungene Update-Version (z. B. "0.3.0")
+  updateRemindAt: 0,        // Zeitstempel (ms), ab dem wieder erinnert wird
 };
+
+function isValidFieldValue(def, val) {
+  if (typeof def === 'number') return typeof val === 'number' && Number.isFinite(val) && val >= 0;
+  return typeof val === typeof def;
+}
 
 /** Normalisiert ein String-Array (trimmt Einträge, entfernt Duplikate und leere Werte). */
 export function normalizeStringArray(val) {
@@ -47,7 +54,7 @@ export function normalizeConfig(raw, defaults = CONFIG_DEFAULTS) {
   for (const [k, def] of Object.entries(defaults)) {
     const v = merged[k];
     if (Array.isArray(def)) out[k] = normalizeStringArray(v);
-    else if (typeof v === typeof def) out[k] = typeof v === 'string' ? v.trim() : v;
+    else if (isValidFieldValue(def, v)) out[k] = typeof v === 'string' ? v.trim() : v;
     else out[k] = def;
   }
   return withFallbacks(out, defaults);
@@ -63,7 +70,7 @@ export function applyConfigPatch(current, patch, defaults = CONFIG_DEFAULTS) {
       if (!Array.isArray(v)) continue;
       next[k] = normalizeStringArray(v);
     } else {
-      if (typeof v !== typeof def) continue;
+      if (!isValidFieldValue(def, v)) continue;
       next[k] = typeof v === 'string' ? v.trim() : v;
     }
   }

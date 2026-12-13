@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux-Pakete bauen & veröffentlichen
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: RPM-Werkzeug installieren
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
+      - name: Tests ausführen
+        run: npm test
+
+      - name: Pakete bauen und auf GitHub veröffentlichen
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --linux AppImage rpm deb --publish always
+
+      - name: Test-Build ohne Veröffentlichung (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        run: npx electron-builder --linux AppImage rpm deb --publish never
+
+      - name: Test-Build-Artefakte hochladen
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kladde-linux-testbuild
+          path: |
+            dist/*.AppImage
+            dist/*.rpm
+            dist/*.deb
+            dist/latest-linux.yml
+          if-no-files-found: warn
