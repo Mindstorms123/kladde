@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DIN_A, FORMATS, PX_PER_MM, sheetSizeMm, sheetSizePx, normalizeLayout, sameLayout, layoutLabel, sheetRects, sheetIndexAt,
-  sheetsForContent, contentIssues, sheetIsEmpty, contentExtent, planOutput, intersects, strokeBox, MAX_SHEETS,
+  sheetsForContent, contentIssues, sheetIsEmpty, contentExtent, pageContentSize, planOutput, intersects, strokeBox, MAX_SHEETS,
 } from '../../src/renderer/seiten/formats.js';
 import {
   needsAttachmentUpdate, attachmentHasAnyContent, resolveLayout, loadDefaultLayout, saveDefaultLayout,
@@ -98,6 +98,27 @@ test('contentIssues: über Blattgrenze und rechts außerhalb', () => {
 test('contentExtent beginnt immer bei 0/0', () => {
   assert.deepEqual(contentExtent([{ left: 100, top: 200, width: 50, height: 50 }], { margin: 10 }), { width: 160, height: 260 });
   assert.deepEqual(contentExtent([], { minWidth: 5, minHeight: 7 }), { width: 5, height: 7 });
+});
+
+test('pageContentSize berücksichtigt Textblöcke und Strich-Grenzen mit Rand', () => {
+  assert.deepEqual(pageContentSize([]), { w: 900, h: 1200 });
+  assert.deepEqual(pageContentSize([{ left: 0, top: 0, width: 0, height: 0 }]), { w: 900, h: 1200 });
+  // Nur Strich weit unten/rechts lässt Blattfläche mitwachsen
+  assert.deepEqual(
+    pageContentSize([
+      { left: 48, top: 100, width: 400, height: 80 },
+      { left: 0, top: 0, width: 850, height: 1500 },
+    ]),
+    { w: 1050, h: 2100 },
+  );
+  // Textblock weiter unten als Striche bleibt maßgeblich
+  assert.deepEqual(
+    pageContentSize([
+      { left: 48, top: 1600, width: 500, height: 200 },
+      { left: 0, top: 0, width: 400, height: 800 },
+    ]),
+    { w: 900, h: 2400 },
+  );
 });
 
 test('planOutput sheets: eine Seite je Blatt in exakter DIN-Größe', () => {

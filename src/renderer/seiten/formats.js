@@ -136,6 +136,18 @@ export function contentExtent(boxes, { minWidth = 0, minHeight = 0, margin = 0 }
   return { width: Math.ceil(right), height: Math.ceil(bottom) };
 }
 
+/** Mindestgröße der offenen Editor-Blattfläche aus Text- und Strich-Boxen (Standard: 900 × 1200, +200/+600 Rand) */
+export function pageContentSize(boxes, { minWidth = 900, minHeight = 1200, padRight = 200, padBottom = 600 } = {}) {
+  let w = minWidth;
+  let h = minHeight;
+  for (const b of boxes || []) {
+    if (!b || !(b.width > 0) || !(b.height > 0)) continue;
+    w = Math.max(w, Math.ceil(b.left + b.width + padRight));
+    h = Math.max(h, Math.ceil(b.top + b.height + padBottom));
+  }
+  return { w, h };
+}
+
 /** Begrenzungsrechteck eines Strichs (inkl. Strichbreite mit max. Druckfaktor, für Schnitt mit Ausgabeseiten) */
 export function strokeBox(stroke) {
   let minX = Infinity;

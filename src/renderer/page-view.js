@@ -17,7 +17,7 @@ import { isHtmlBoxDataId } from './html-embed/logic.js';
 import { PaperLayer } from './paper/layer.js';
 import { normalizePaper, samePaper } from './paper/patterns.js';
 import { SeitenController } from './seiten/controller.js';
-import { normalizeLayout } from './seiten/formats.js';
+import { normalizeLayout, pageContentSize } from './seiten/formats.js';
 import { needsAttachmentUpdate, attachmentHasAnyContent } from './seiten/model.js';
 
 const RES_RE = /\/onenote\/resources\/([^/?#]+)\/(?:\$value|content)/i;
@@ -332,7 +332,10 @@ export class PageView {
     requestAnimationFrame(() => this._fitPage());
 
     // Stift: Grundebene (OneNote-Handschrift, nur Anzeige) + Bearbeitungsebene (Kladde-Zeichnungen)
-    this.baseInk = new InkLayer(page, { scroller: this.scroller });
+    this.baseInk = new InkLayer(page, {
+      scroller: this.scroller,
+      onSizeChange: () => this._fitPage({ forceRedraw: false }),
+    });
     this.baseInk.setEnabled(false);
     try {
       this._baseInkRaw = content.inkml ? parseInkML(content.inkml) : [];
@@ -369,6 +372,7 @@ export class PageView {
       // Striche sind über editInk.isDirty() erfasst – nicht als Textänderung markieren
       onChange: () => { this.seiten.refresh(); this.onDirty(this.isDirty()); },
       onSelectionChange: (ids) => this.onSelectionChange(ids),
+      onSizeChange: () => this._fitPage({ forceRedraw: false }),
     });
     this.editInk.setStrokes(strokes);
     this.editInk.markSaved();
@@ -378,18 +382,29 @@ export class PageView {
     this.setMode(this.mode);
   }
 
-  _fitPage() {
+  _fitPage({ forceRedraw = true } = {}) {
     if (!this.page) return;
-    let w = 900, h = 1200;
+    const boxes = [];
     for (const el of this.contentEl.children) {
-      w = Math.max(w, el.offsetLeft + el.offsetWidth + 200);
-      h = Math.max(h, el.offsetTop + el.offsetHeight + 600);
+      boxes.push({ left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight });
     }
+    for (const ink of [this.baseInk, this.editInk]) {
+      const b = ink?.getContentBounds?.();
+      if (b) boxes.push(b);
+    }
+    let { w, h } = pageContentSize(boxes);
     if (this.seiten?.active()) ({ w, h } = this.seiten.fitSize(w, h));
-    this.page.style.minWidth = `${w}px`;
-    this.page.style.minHeight = `${h}px`;
-    this.baseInk?.redraw();
-    this.editInk?.redraw();
+    const nextW = `${w}px`;
+    const nextH = `${h}px`;
+    const changed = this.page.style.minWidth !== nextW || this.page.style.minHeight !== nextH;
+    if (changed) {
+      this.page.style.minWidth = nextW;
+      this.page.style.minHeight = nextH;
+    }
+    if (changed || forceRedraw) {
+      this.baseInk?.redraw();
+      this.editInk?.redraw();
+    }
   }
 
   _markDirty() {
