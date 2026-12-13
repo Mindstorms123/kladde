@@ -84,6 +84,7 @@ export function pickNextIndex(items, getPriority) {
 export function needsPageContentFetch({ page, cachedPage, isQueued = false, isDirty = false }) {
   if (isQueued || isDirty) return false;
   if (!cachedPage || typeof cachedPage?.data?.html !== 'string') return true;
+  if (cachedPage.stale) return true;
   return !sameModified(cachedPage.modified, page?.modified);
 }
 

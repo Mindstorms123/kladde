@@ -309,6 +309,10 @@ test('resolveLayout: Anhang maßgeblich, sonst lokal bzw. aus', () => {
   assert.equal(resolveLayout({ remoteInk: null, attachmentFound: false, localInk: local }), null);
   assert.equal(resolveLayout({ remoteInk: null, attachmentFound: true, localInk: local }).format, 'A5');
   assert.equal(resolveLayout({ remoteInk: { layout: null }, queued: true, localInk: local }).format, 'A5');
+  const saved = { layout: { format: 'A4' }, savedAt: 2000 };
+  assert.equal(resolveLayout({ remoteInk: null, attachmentFound: false, localInk: saved, cachedAt: 1000 }).format, 'A4');
+  assert.equal(resolveLayout({ remoteInk: { layout: null }, attachmentFound: true, localInk: saved, stale: true, cachedAt: 1000 }).format, 'A4');
+  assert.equal(resolveLayout({ remoteInk: null, attachmentFound: false, localInk: saved, cachedAt: 3000 }), null);
 });
 
 test('Standard-Seitenmodus für neue Seiten (immer 1 Blatt)', () => {
