@@ -1,7 +1,7 @@
 {
   "name": "kladde",
   "productName": "Kladde",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Linux-Client für OneNote-Notizbücher über Microsoft Graph, mit Stiftunterstützung",
   "main": "src/main/main.js",
   "type": "module",
