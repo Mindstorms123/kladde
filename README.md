@@ -1,5 +1,7 @@
 # Kladde
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25489871.svg)](https://doi.org/10.5281/zenodo.25489871)
+
 Linux-Client für OneNote-Notizbücher über Microsoft Graph – mit Stiftunterstützung (Druck, Radier-Ende, Handballen-Erkennung).
 Kein Microsoft-Produkt; nutzt die offizielle Graph-Schnittstelle mit deiner eigenen App-Registrierung.
 
